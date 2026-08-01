@@ -1,0 +1,21 @@
+version: 1
+service: ultrakv
+window: 30d
+objectives:
+  availability:
+    target: 0.999
+    good: sum(rate(ultrakv_tcp_requests_total{result!="error"}[5m]))
+    total: sum(rate(ultrakv_tcp_requests_total[5m]))
+  tcp_latency:
+    target: 0.99
+    threshold_seconds: 0.005
+    histogram: ultrakv_tcp_request_duration_seconds
+burn_rate_windows:
+  - severity: critical
+    long: 1h
+    short: 5m
+    multiplier: 14.4
+  - severity: warning
+    long: 6h
+    short: 30m
+    multiplier: 6

@@ -1,0 +1,216 @@
+groups:
+  - name: ultrakv-availability
+    rules:
+      - alert: UltraKvSyntheticProbeDown
+        expr: probe_success{job="ultrakv-synthetic"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: UltraKV TCP endpoint is unreachable
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvsyntheticprobedown
+
+      - alert: UltraKvHighRequestErrorRatio
+        expr: |
+          (
+            sum(rate(ultrakv_tcp_requests_total{result="error"}[5m]))
+            /
+            clamp_min(sum(rate(ultrakv_tcp_requests_total[5m])), 1)
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: UltraKV request error ratio is above 1%
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvhighrequesterrorratio
+
+      - alert: UltraKvRequestP99High
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le, operation) (
+              rate(ultrakv_tcp_request_duration_seconds_bucket[5m])
+            )
+          ) > 0.005
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: UltraKV TCP request p99 exceeds 5 ms
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvrequestp99high
+
+  - name: ultrakv-slo-burn-rate
+    rules:
+      - alert: UltraKvAvailabilityFastBurn
+        expr: |
+          (
+            sum(rate(ultrakv_tcp_requests_total{result="error"}[5m]))
+            /
+            clamp_min(sum(rate(ultrakv_tcp_requests_total[5m])), 1)
+          ) > 0.0144
+          and
+          (
+            sum(rate(ultrakv_tcp_requests_total{result="error"}[1h]))
+            /
+            clamp_min(sum(rate(ultrakv_tcp_requests_total[1h])), 1)
+          ) > 0.0144
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: UltraKV availability error budget is burning at least 14.4x
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvavailabilityfastburn
+
+      - alert: UltraKvAvailabilitySlowBurn
+        expr: |
+          (
+            sum(rate(ultrakv_tcp_requests_total{result="error"}[30m]))
+            /
+            clamp_min(sum(rate(ultrakv_tcp_requests_total[30m])), 1)
+          ) > 0.006
+          and
+          (
+            sum(rate(ultrakv_tcp_requests_total{result="error"}[6h]))
+            /
+            clamp_min(sum(rate(ultrakv_tcp_requests_total[6h])), 1)
+          ) > 0.006
+        for: 15m
+        labels:
+          severity: warning
+          slo: availability
+        annotations:
+          summary: UltraKV availability error budget is burning at least 6x
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvavailabilityslowburn
+
+      - alert: UltraKvLatencyFastBurn
+        expr: |
+          (
+            1 -
+            (
+              sum(rate(ultrakv_tcp_request_duration_seconds_bucket{le="0.005"}[5m]))
+              /
+              clamp_min(sum(rate(ultrakv_tcp_request_duration_seconds_count[5m])), 1)
+            )
+          ) > 0.144
+          and
+          (
+            1 -
+            (
+              sum(rate(ultrakv_tcp_request_duration_seconds_bucket{le="0.005"}[1h]))
+              /
+              clamp_min(sum(rate(ultrakv_tcp_request_duration_seconds_count[1h])), 1)
+            )
+          ) > 0.144
+        for: 2m
+        labels:
+          severity: critical
+          slo: tcp_latency
+        annotations:
+          summary: UltraKV latency error budget is burning at least 14.4x
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvlatencyfastburn
+
+      - alert: UltraKvLatencySlowBurn
+        expr: |
+          (
+            1 -
+            (
+              sum(rate(ultrakv_tcp_request_duration_seconds_bucket{le="0.005"}[30m]))
+              /
+              clamp_min(sum(rate(ultrakv_tcp_request_duration_seconds_count[30m])), 1)
+            )
+          ) > 0.06
+          and
+          (
+            1 -
+            (
+              sum(rate(ultrakv_tcp_request_duration_seconds_bucket{le="0.005"}[6h]))
+              /
+              clamp_min(sum(rate(ultrakv_tcp_request_duration_seconds_count[6h])), 1)
+            )
+          ) > 0.06
+        for: 15m
+        labels:
+          severity: warning
+          slo: tcp_latency
+        annotations:
+          summary: UltraKV latency error budget is burning at least 6x
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvlatencyslowburn
+
+  - name: ultrakv-storage
+    rules:
+      - alert: UltraKvWarmPipelineDegraded
+        expr: ultrakv_warm_pipeline_health > 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: UltraKV WARM pipeline is degraded or closed
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvwarmpipelinedegraded
+
+      - alert: UltraKvWarmQueueSaturated
+        expr: |
+          (
+            ultrakv_warm_queue_depth
+            /
+            clamp_min(ultrakv_warm_queue_capacity, 1)
+          ) >= 0.75
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: UltraKV WARM queue is at least 75% full
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvwarmqueuesaturated
+
+      - alert: UltraKvWalSyncFailures
+        expr: increase(ultrakv_wal_sync_failures_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: UltraKV WAL synchronization failed
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvwalsyncfailures
+
+  - name: telemetry-pipeline
+    rules:
+      - alert: UltraKvTelemetryExporterDroppingData
+        expr: |
+          sum(
+            rate(
+              otelcol_exporter_send_failed_spans_total[5m]
+            )
+            or rate(otelcol_exporter_send_failed_metric_points_total[5m])
+            or rate(otelcol_exporter_send_failed_log_records_total[5m])
+          ) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: OpenTelemetry Collector is dropping telemetry
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvtelemetryexporterdroppingdata
+
+      - alert: UltraKvMetricCardinalityHigh
+        expr: count({__name__=~"ultrakv_.+"}) > 500
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: UltraKV active metric series exceed the local budget
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvmetriccardinalityhigh
+
+      - alert: UltraKvStructuredLogsDropped
+        expr: increase(ultrakv_observability_dropped_log_records_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: UltraKV structured log writer is dropping records
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvstructuredlogsdropped
+
+      - alert: UltraKvLogVolumeHigh
+        expr: sum(rate(loki_distributor_bytes_received_total[5m])) > 10485760
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Loki ingestion exceeds 10 MiB/s
+          runbook: doc/operations/pre5-observability-runbook.md#ultrakvlogvolumehigh

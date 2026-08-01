@@ -1,0 +1,86 @@
+[package]
+name = "ultra-kv-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+async-trait = "0.1"
+bytes = "1.12"
+libfuzzer-sys = "0.4"
+tempfile = "3.23"
+tokio = { version = "1.48", features = ["rt", "sync", "time"] }
+ultra-kv = { path = ".." }
+
+[[bin]]
+name = "protocol_decode"
+path = "fuzz_targets/protocol_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_v2_decode"
+path = "fuzz_targets/protocol_v2_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bitcask_replay"
+path = "fuzz_targets/bitcask_replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hybrid_cache_ops"
+path = "fuzz_targets/hybrid_cache_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "warm_write_contract"
+path = "fuzz_targets/warm_write_contract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "warm_pipeline_batch"
+path = "fuzz_targets/warm_pipeline_batch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "phase4b_cache_admission"
+path = "fuzz_targets/phase4b_cache_admission.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "phase4c_stateful"
+path = "fuzz_targets/phase4c_stateful.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "direct_io_contract"
+path = "fuzz_targets/direct_io_contract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "phase4d_observability"
+path = "fuzz_targets/phase4d_observability.rs"
+test = false
+doc = false
+bench = false

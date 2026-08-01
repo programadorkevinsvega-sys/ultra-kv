@@ -1,0 +1,261 @@
+rule_files:
+  - /etc/prometheus/rules/pre5.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: synthetic probe triggers and recovers
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="ultrakv-synthetic"}'
+        values: '0+0x2 1+0x2'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: UltraKvSyntheticProbeDown
+        exp_alerts:
+          - exp_labels:
+              job: ultrakv-synthetic
+              severity: critical
+            exp_annotations:
+              summary: UltraKV TCP endpoint is unreachable
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvsyntheticprobedown
+      - eval_time: 3m
+        alertname: UltraKvSyntheticProbeDown
+        exp_alerts: []
+
+  - name: request error ratio triggers and recovers
+    interval: 1m
+    input_series:
+      - series: 'ultrakv_tcp_requests_total{result="error"}'
+        values: '0+2x10 20+0x10'
+      - series: 'ultrakv_tcp_requests_total{result="ok"}'
+        values: '0+98x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: UltraKvHighRequestErrorRatio
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: UltraKV request error ratio is above 1%
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvhighrequesterrorratio
+      - eval_time: 17m
+        alertname: UltraKvHighRequestErrorRatio
+        exp_alerts: []
+
+  - name: request p99 triggers and recovers
+    interval: 1m
+    input_series:
+      - series: 'ultrakv_tcp_request_duration_seconds_bucket{operation="get",le="0.005"}'
+        values: '0+50x10 500+100x10'
+      - series: 'ultrakv_tcp_request_duration_seconds_bucket{operation="get",le="0.01"}'
+        values: '0+100x20'
+      - series: 'ultrakv_tcp_request_duration_seconds_bucket{operation="get",le="+Inf"}'
+        values: '0+100x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: UltraKvRequestP99High
+        exp_alerts:
+          - exp_labels:
+              operation: get
+              severity: warning
+            exp_annotations:
+              summary: UltraKV TCP request p99 exceeds 5 ms
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvrequestp99high
+      - eval_time: 17m
+        alertname: UltraKvRequestP99High
+        exp_alerts: []
+
+  - name: availability fast burn triggers and recovers
+    interval: 1m
+    input_series:
+      - series: 'ultrakv_tcp_requests_total{result="error"}'
+        values: '0+2x65 130+0x70'
+      - series: 'ultrakv_tcp_requests_total{result="ok"}'
+        values: '0+98x65 6370+100x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: UltraKvAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: availability
+            exp_annotations:
+              summary: UltraKV availability error budget is burning at least 14.4x
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvavailabilityfastburn
+      - eval_time: 130m
+        alertname: UltraKvAvailabilityFastBurn
+        exp_alerts: []
+
+  - name: availability slow burn triggers and recovers
+    interval: 1m
+    input_series:
+      - series: 'ultrakv_tcp_requests_total{result="error"}'
+        values: '0+1x380 380+0x370'
+      - series: 'ultrakv_tcp_requests_total{result="ok"}'
+        values: '0+99x380 37620+100x370'
+    alert_rule_test:
+      - eval_time: 380m
+        alertname: UltraKvAvailabilitySlowBurn
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: availability
+            exp_annotations:
+              summary: UltraKV availability error budget is burning at least 6x
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvavailabilityslowburn
+      - eval_time: 750m
+        alertname: UltraKvAvailabilitySlowBurn
+        exp_alerts: []
+
+  - name: latency fast burn triggers and recovers
+    interval: 1m
+    input_series:
+      - series: 'ultrakv_tcp_request_duration_seconds_bucket{le="0.005"}'
+        values: '0+80x65 5200+100x70'
+      - series: 'ultrakv_tcp_request_duration_seconds_count'
+        values: '0+100x135'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: UltraKvLatencyFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: tcp_latency
+            exp_annotations:
+              summary: UltraKV latency error budget is burning at least 14.4x
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvlatencyfastburn
+      - eval_time: 130m
+        alertname: UltraKvLatencyFastBurn
+        exp_alerts: []
+
+  - name: latency slow burn triggers and recovers
+    interval: 1m
+    input_series:
+      - series: 'ultrakv_tcp_request_duration_seconds_bucket{le="0.005"}'
+        values: '0+90x380 34200+100x370'
+      - series: 'ultrakv_tcp_request_duration_seconds_count'
+        values: '0+100x750'
+    alert_rule_test:
+      - eval_time: 380m
+        alertname: UltraKvLatencySlowBurn
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: tcp_latency
+            exp_annotations:
+              summary: UltraKV latency error budget is burning at least 6x
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvlatencyslowburn
+      - eval_time: 750m
+        alertname: UltraKvLatencySlowBurn
+        exp_alerts: []
+
+  - name: warm pipeline health triggers and recovers
+    interval: 30s
+    input_series:
+      - series: ultrakv_warm_pipeline_health
+        values: '1+0x2 0+0x2'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: UltraKvWarmPipelineDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: UltraKV WARM pipeline is degraded or closed
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvwarmpipelinedegraded
+      - eval_time: 2m
+        alertname: UltraKvWarmPipelineDegraded
+        exp_alerts: []
+
+  - name: warm queue saturation triggers and recovers
+    interval: 1m
+    input_series:
+      - series: ultrakv_warm_queue_depth
+        values: '80+0x3 0+0x2'
+      - series: ultrakv_warm_queue_capacity
+        values: '100+0x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UltraKvWarmQueueSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: UltraKV WARM queue is at least 75% full
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvwarmqueuesaturated
+      - eval_time: 4m
+        alertname: UltraKvWarmQueueSaturated
+        exp_alerts: []
+
+  - name: WAL sync failure triggers and recovers
+    interval: 1m
+    input_series:
+      - series: ultrakv_wal_sync_failures_total
+        values: '0+1x2 2+0x6'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: UltraKvWalSyncFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: UltraKV WAL synchronization failed
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvwalsyncfailures
+      - eval_time: 8m
+        alertname: UltraKvWalSyncFailures
+        exp_alerts: []
+
+  - name: telemetry drops trigger and recover
+    interval: 1m
+    input_series:
+      - series: otelcol_exporter_send_failed_spans_total
+        values: '0+1x3 3+0x7'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UltraKvTelemetryExporterDroppingData
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: OpenTelemetry Collector is dropping telemetry
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvtelemetryexporterdroppingdata
+      - eval_time: 10m
+        alertname: UltraKvTelemetryExporterDroppingData
+        exp_alerts: []
+
+  - name: structured log drops trigger and recover
+    interval: 1m
+    input_series:
+      - series: ultrakv_observability_dropped_log_records_total
+        values: '0+1x2 2+0x6'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: UltraKvStructuredLogsDropped
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: UltraKV structured log writer is dropping records
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvstructuredlogsdropped
+      - eval_time: 8m
+        alertname: UltraKvStructuredLogsDropped
+        exp_alerts: []
+
+  - name: Loki ingestion volume triggers and recovers
+    interval: 1m
+    input_series:
+      - series: loki_distributor_bytes_received_total
+        values: '0+700000000x16 11200000000+0x7'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: UltraKvLogVolumeHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Loki ingestion exceeds 10 MiB/s
+              runbook: doc/operations/pre5-observability-runbook.md#ultrakvlogvolumehigh
+      - eval_time: 23m
+        alertname: UltraKvLogVolumeHigh
+        exp_alerts: []

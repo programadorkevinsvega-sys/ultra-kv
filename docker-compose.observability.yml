@@ -1,0 +1,181 @@
+name: ultrakv-observability
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.153.0
+    command: ["--config=/etc/otelcol-contrib/config.yml"]
+    restart: unless-stopped
+    volumes:
+      - ./observability/otel-collector.yml:/etc/otelcol-contrib/config.yml:ro
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8888:8888"
+      - "127.0.0.1:9464:9464"
+      - "127.0.0.1:13133:13133"
+    mem_limit: 512m
+    cpus: 1.0
+    depends_on:
+      - loki
+      - tempo
+
+  prometheus:
+    image: prom/prometheus:v3.11.3
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--storage.tsdb.retention.size=4GB"
+      - "--enable-feature=exemplar-storage"
+      - "--web.enable-lifecycle"
+    restart: unless-stopped
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    mem_limit: 768m
+    cpus: 1.0
+    depends_on:
+      - alertmanager
+      - blackbox
+      - otel-collector
+
+  alertmanager:
+    image: prom/alertmanager:v0.32.1
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+      - "--data.retention=120h"
+    restart: unless-stopped
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    mem_limit: 192m
+    cpus: 0.25
+
+  blackbox:
+    image: prom/blackbox-exporter:v0.28.0
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    restart: unless-stopped
+    volumes:
+      - ./observability/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 128m
+    cpus: 0.25
+
+  tempo:
+    image: grafana/tempo:2.10.5
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    restart: unless-stopped
+    volumes:
+      - ./observability/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    mem_limit: 512m
+    cpus: 0.75
+
+  loki-init:
+    image: busybox:1.37.0
+    user: "0:0"
+    command:
+      - sh
+      - -ec
+      - chown -R 10001:10001 /var/loki && chmod 0750 /var/loki
+    restart: "no"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - loki-data:/var/loki
+    mem_limit: 32m
+    cpus: 0.10
+
+  loki:
+    image: grafana/loki:3.7.2
+    command: ["-config.file=/etc/loki/loki.yml"]
+    restart: unless-stopped
+    volumes:
+      - ./observability/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/var/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    mem_limit: 512m
+    cpus: 0.75
+    depends_on:
+      loki-init:
+        condition: service_completed_successfully
+
+  grafana-alloy:
+    image: grafana/alloy:v1.17.1
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+    restart: unless-stopped
+    volumes:
+      - ./observability/alloy.alloy:/etc/alloy/config.alloy:ro
+      - ./observability/runtime-logs:/var/log/ultrakv:ro
+      - alloy-data:/var/lib/alloy/data
+    ports:
+      - "127.0.0.1:12345:12345"
+    mem_limit: 256m
+    cpus: 0.25
+    depends_on:
+      - loki
+
+  pyroscope:
+    image: grafana/pyroscope:2.0.2
+    command: ["server"]
+    restart: unless-stopped
+    volumes:
+      - pyroscope-data:/var/lib/pyroscope
+    ports:
+      - "127.0.0.1:4040:4040"
+    mem_limit: 384m
+    cpus: 0.5
+
+  grafana:
+    image: grafana/grafana:13.1.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    mem_limit: 512m
+    cpus: 0.75
+    depends_on:
+      - loki
+      - prometheus
+      - pyroscope
+      - tempo
+
+volumes:
+  alertmanager-data:
+  alloy-data:
+  grafana-data:
+  loki-data:
+  prometheus-data:
+  pyroscope-data:
+  tempo-data:

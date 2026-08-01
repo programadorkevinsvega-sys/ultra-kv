@@ -1,0 +1,84 @@
+# Rust and Cargo build output
+/target/
+/fuzz/target/
+**/*.rs.bk
+
+# Local environment and credentials. Keep sanitized examples versioned.
+/.env
+/.env.*
+!/.env.example
+**/.env
+**/.env.*
+!**/.env.example
+**/*.env
+**/*.env.*
+!**/*.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+credentials.json
+service-account*.json
+*.kubeconfig
+kubeconfig
+
+# Runtime state and generated benchmark/test evidence
+/data/
+/artifacts/
+/reports/
+/observability/runtime-logs/*
+!/observability/runtime-logs/.gitkeep
+/fuzz/artifacts/
+/fuzz/corpus/
+/mutants.out/
+/mutants.out.old/
+
+# Coverage, profiling, crash dumps, and process state
+/coverage/
+/coverage-html/
+lcov.info
+*.lcov
+*.profraw
+*.profdata
+perf.data
+perf.data.old
+core
+core.*
+vgcore.*
+*.pid
+*.sock
+
+# Logs and temporary editor/tool files
+*.log
+*.log.*
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local IDE metadata
+/.idea/
+/.fleet/
+/.vscode/
+*.iml
+
+# Local infrastructure deployment state
+**/.terraform/
+*.tfstate
+*.tfstate.*
+/.aws-sam/
+/cdk.out/
+/.serverless/

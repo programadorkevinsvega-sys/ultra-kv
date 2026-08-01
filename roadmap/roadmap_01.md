@@ -1,0 +1,901 @@
+# ROADMAP_01 - UltraKV Hybrid Storage Engine (Rust)
+
+Estado del documento: FUENTE DE VERDAD TECNICA  
+Ultima auditoria: 2026-07-29  
+Alcance actual: motor KV single-node con dos runtimes RAM oficiales, Bitcask,
+TCP nativo, SDK y benchmarks.
+
+Bloqueo actual: Fase 5 no puede continuar hasta cerrar
+`roadmap/fase_pre5_recertificacion_cierre.md`.
+
+## 1. Objetivo
+
+Construir un motor KV hibrido en Rust que evolucione desde un single-node
+profesional hacia un producto durable, seguro, observable y comparable con
+Redis. Cada estado del roadmap debe corresponder a codigo, pruebas y evidencia
+presentes; ningun objetivo futuro se declara implementado por anticipado.
+
+## 2. Como interpretar los estados
+
+- `IMPLEMENTADA, NO RECERTIFICADA`: el alcance existe, pero no satisface aun
+  la politica integral de cobertura, trazabilidad y observabilidad.
+- `IMPLEMENTADA Y CERRADA`: solo se permite con el gate pre-Fase 5 vigente.
+- `EN HARDENING`: funciona, pero faltan garantias para produccion.
+- `EN PROGRESO`: existe una implementacion parcial util.
+- `NO INICIADA`: solo existe especificacion.
+- `PRODUCTION-READY`: solo se usa cuando pasan todos los gates de la seccion 9.
+
+Una fase cerrada puede mantener mejoras compatibles. Solo se reabre si falla
+una garantia que pertenecia expresamente a su alcance.
+
+## 3. Estado ejecutivo
+
+| Fase | Estado | Implementado | Falta principal |
+|---|---|---|---|
+| 0 - Arquitectura | IMPLEMENTADA, NO RECERTIFICADA | DDD/Clean, ADRs, testing profundo y cobertura total | Hacer scope-aware el gate historico de `unsafe` y pasar pre-Fase 5 |
+| 1 - KV RAM/TCP | IMPLEMENTADA, NO RECERTIFICADA | DashMap hibrido y shared-nothing HOT, KV/TTL, TCP bounded, SDKs, telemetria y shutdown | Cobertura/mutation del nuevo alcance, benchmark de regresion, OTEL E2E y gate global |
+| 2 - Bitcask | IMPLEMENTADA, NO RECERTIFICADA | Replay acotado, crash recovery, ACK durable, timer, fsync de directorio y cobertura total | Telemetria E2E y gate global |
+| 3 - Hibrido | IMPLEMENTADA, NO RECERTIFICADA | Eviction/promotion race-safe, TTL, items unicos, fallos, carga y cobertura total | RED/USE E2E y gate global |
+| 4 - Policy Engine | IMPLEMENTADA, NO RECERTIFICADA | Policy, HOT/WARM/COLD/PERSISTENT, matriz 4x4 y alertas locales | Mutation vigente, OTEL y gate pre-Fase 5 |
+| 4.1 - Escritura | IMPLEMENTADA, NO RECERTIFICADA | Pipeline, backpressure, recovery, POSIX, io_uring/O_DIRECT, pools y cobertura total | Soak, OTEL y gate pre-Fase 5 |
+| Pre-5 - Recertificacion | EN IMPLEMENTACION; BLOQUEANTE | Baseline previo full 100%; Miri/chaos/DR/alertas verdes | Recertificar el alcance multi-engine actual, E2E, seguridad, mutation, soak, gates historicos y gate global |
+| 5 - SDK Rust | BLOQUEADA | Cliente async de una conexion | Cerrar recertificacion pre-Fase 5 antes de continuar |
+| 5.1 - Gateways | NO INICIADA | Especificacion RESP + Native | Command Layer, parsers, auth y contratos |
+| 6 - Performance | EN PROGRESO PARCIAL | Criterion, allocation tests, framework comparativo | Runner unico y comparacion mismo protocolo |
+| 7 - Cluster | NO INICIADA | Requisitos iniciales | Node identity, VPC-only, shard map, routing, replicacion, rebalancing y fabric distribuido |
+| 8 - Release base | NO INICIADA | Checklist definido | Cerrar todos los gates de produccion single-node |
+| 9 - Document DB | NO INICIADA | Requisitos incorporados desde prompts | Collections, documentos, modos, indices, queries y optimizer |
+| 10 - Realtime DB | NO INICIADA | Requisitos incorporados desde prompts | Event bus, subscriptions, WebSocket/streaming, replay, presence y ordering |
+| 11 - Analytics/OLAP | NO INICIADA | Requisitos incorporados desde prompts | Ingestion, aggregations, materialized views, streaming windows, DSL y columnar |
+| 12 - Redis Parity selectiva | NO INICIADA | Requisitos incorporados desde `promt/Roadmap09.md` | ADRs de producto, contrato publico, comandos RESP v1, hashes/sorted sets, ACL granular y exclusiones |
+
+## 4. Madurez real del producto
+
+| Dimension | Nivel actual | Evaluacion |
+|---|---|---|
+| Arquitectura | Alta para MVP | Capas y contratos permiten evolucion sin reescribir todo |
+| Funcionalidad single-node | Alta para MVP | Operaciones KV, TTL, RAM, disco e hibrido funcionan |
+| Memory safety | Alta | Rust safe por defecto; `unsafe` queda acotado a direct I/O/pools y tests, con invariantes documentadas |
+| Integridad local | Alta para MVP | Modelo aleatorio, CRC, replay, compaction, corrupcion y restore probados |
+| Durabilidad PERSISTENT | Alta local | ACK posterior a `sync_data`, `SIGKILL` y replay verificados |
+| Seguridad de red | Baja | Sin auth, TLS, autorizacion, version handshake o rate limits |
+| Optimizacion | Media-alta single-node | Bytes, borrowing, mimalloc, DashMap, shared-nothing owner-thread, prototipo Bitcask directo, atomicos alineados, pool directo e `io_uring`; faltan soak y regression gates finales |
+| Observabilidad | Alta en implementacion, no certificada | OTLP, Prometheus, Tempo, Loki, Grafana, Pyroscope, exemplars, fast path TCP y A/B OTEL con presupuestos; faltan E2E y evidencia `full` de overhead |
+| Operacion/Release | Media | Shutdown graceful, CI, smoke y gates; faltan health/readiness y empaquetado |
+
+Conclusion: UltraKV es un motor single-node serio, modular y medible, con
+PERSISTENT durable en almacenamiento local. Todavia no es correcto llamarlo
+seguro para Internet ni production-ready.
+
+## 5. Arquitectura actual y arquitectura objetivo
+
+Flujo implementado por ADR 0011:
+
+```text
+UltraKvClient direct/unified
+  ├── HOT            -> HotEngine
+  ├── SHARED_NOTHING -> owner-thread shards
+  ├── WARM           -> RAM + pipeline + Bitcask eventual
+  ├── COLD           -> Bitcask eventual disk-only
+  └── PERSISTENT     -> Bitcask durable disk-only
+
+UnifiedGateway -> cinco pools bounded -> mismos endpoints
+```
+
+`ULTRA_KV_ENGINE` se decide solo en bootstrap. `all` inicia los cinco motores
+y el gateway simultáneamente; cada motor conserva namespace, endpoint,
+presupuesto, directorio y shutdown independientes. No existe fallback,
+`SET_POLICY` v2 ni búsqueda cruzada. DashMap/KvUseCase y BitcaskEngine quedan
+como baselines históricos de pruebas y benchmark, no como selectores de
+producción.
+
+Objetivo de Fase 5.1: RESP y otros gateways traducen al mismo contrato dirigido
+sin introducir una segunda semántica de almacenamiento. El motor nunca depende
+de RESP, HTTP ni detalles de autenticación del gateway.
+
+Flujo objetivo posterior a Fase 8:
+
+```text
+Client SDK / Gateway
+        |
+        v
+Command + Document API
+        |
+        +--> Query / Index Engine
+        +--> Event Bus / Subscriptions
+        +--> Analytics Pipeline
+        |
+        v
+Hybrid Storage Engine
+        |
+        v
+Cluster Router + Shard Nodes
+```
+
+Invariante posterior: Document DB, realtime y analytics consumen contratos del
+Command Layer y del motor KV; no duplican parsers, seguridad ni durabilidad.
+
+## 6. Garantias ya implementadas
+
+- Cache concurrente por shards, sin mutex global para toda la RAM.
+- TTL lazy + sweeper por lotes para registros residentes en cache.
+- Bitcask segmentado con CRC, KeyDir, replay y truncado de cola parcial.
+- Rotacion y compactacion runtime con conservacion del ultimo estado vivo.
+- ACK durable, flush autonomo, sync de shutdown y fsync de directorio.
+- Replay con limites previos a reserva y recovery verificado por `SIGKILL`.
+- Eviction RAM -> disco y promotion disco -> RAM por acceso.
+- Eviction persiste antes de retirar RAM y revierte admisiones fallidas.
+- Promotion concurrente publica una sola copia y falla sin romper GET.
+- TTL barre RAM y KeyDir; `items` cuenta claves logicas unicas.
+- Configuracion por entorno y validacion de valores principales.
+- Seleccion explicita `dashmap|shared_nothing|bitcask`; el tercero es un
+  prototipo opt-in no recertificado. Cliente sharded oficial, routing estable
+  y rechazo de claves mal enrutadas para shared-nothing.
+- Protocolo binario persistente con parser sometido a property testing.
+- Limite defensivo de frame de 8 MiB para decode y encode.
+- Limites de key/value/TTL, conexiones bounded, timeouts idle/I/O y errores
+  publicos sin detalles internos.
+- Shutdown graceful de listener, conexiones y sweeper ante SIGINT/SIGTERM.
+- Tests unitarios, integracion, propiedades, replay, E2E, Loom, Miri, fuzz,
+  mutacion, restore, fallos locales y cero asignaciones en cache aislada.
+- Telemetria de cache, disco, WAL, segmentos, promotion y eviction.
+- Benchmarking con percentiles de cola y artefactos en varios formatos.
+
+## 7. Riesgos y correcciones prioritarias
+
+### P0 - Correctitud de policy (cerrado)
+
+- HOT produce cero I/O de disco y queda excluido de eviction persistente.
+- WARM usa cola bounded y documenta su ventana de perdida.
+- Las decisiones por clase viven en una policy declarativa y testeable.
+
+### P1 - Concurrencia e I/O
+
+1. GET Bitcask ya evita open/seek/asignacion por petición mediante
+   descriptores persistentes y pread; falta hacer asíncrona la espera del I/O.
+2. La compactación ya se agenda fuera del append; falta reducir el tiempo de
+   publicación bajo el mutex principal del writer.
+3. Recertificar `io_uring`/`O_DIRECT` con mutation vigente, soak mayor que RAM
+   y presupuestos p99 finales.
+4. Recertificar metricas por clase, histogramas y spans con mutation 4.D en
+   cero sobrevivientes.
+5. Repetir GET/PUT/Mixed despues de la integracion shared-nothing y bloquear
+   regresiones de throughput, p99/p99.9, CPU, RAM y errores.
+
+### P2 - Seguridad y producto
+
+1. Crear Command Layer independiente del transporte.
+2. Implementar RESP y Native v1 sobre el mismo estado.
+3. Agregar autenticacion, version/capability handshake y CRC de frame.
+4. Definir TLS, rate limiting y cuotas por identidad autenticada.
+5. Implementar SDK con pool, retries, reconexion y observabilidad.
+6. Formalizar Document DB, Realtime DB y Analytics como capas posteriores, no
+   como cambios implicitos dentro del KV core.
+7. Formalizar paridad selectiva con Redis para evitar scope creep: comandos
+   RESP soportados, estructuras core, ACL/rate limiting y exclusiones v1.
+
+## 8. Plan por fases
+
+### Fase 0 - Diseno base
+
+Estado: IMPLEMENTADA, NO RECERTIFICADA
+
+Implementado:
+
+- Modelo KV, limites de capa y puertos.
+- DDD/Clean practico en `src/domain`, `application`, `infrastructure`,
+  `interfaces`, `sdk` y `bootstrap`.
+- Bitcask-like seleccionado para el MVP.
+- Matriz de testing desde unitarios hasta fuzz, mutacion, E2E y carga.
+
+Fuente de cierre: `roadmap/fase_0_cierre.md`.
+
+Evidencia final:
+
+- `artifacts/verify/fase0/latest.json`.
+- Corrida principal: `artifacts/verify/fase0/20260726T230842Z.json`.
+- Gate profundo: `artifacts/verify/fase0-testing/20260726T230415Z.json`.
+- 37 tests workspace, Loom, Miri, fuzz y mutacion sin sobrevivientes.
+
+### Fase 1 - KV en memoria y TCP nativo MVP
+
+Estado: IMPLEMENTADA, NO RECERTIFICADA
+
+Implementado:
+
+- GET/SET/DEL, TTL, DashMap, servidor async y SDK basico.
+- Frames length-prefixed, Bincode y decode con borrowing.
+- Limites de key/value/TTL/frame, conexiones bounded y timeouts.
+- Telemetria TCP correlacionada y shutdown graceful de runtime.
+- Matriz con properties, contrato, E2E, concurrencia, chaos local, Loom, Miri,
+  fuzz, mutacion, SAST, smoke y carga.
+
+No incluido: auth/TLS, multiplexacion, protocolo versionado y pool/retries del
+SDK se cierran en Fases 5/5.1; RCU y regresion avanzada se cierran en Fase 6.
+
+Fuente de cierre: `roadmap/fase_1_cierre.md`.
+
+Evidencia:
+
+- `artifacts/verify/fase1/latest.json`.
+- `artifacts/verify/fase1-testing/latest.json`.
+- Gate profundo `20260727T002443Z`: 31 tests, 2.010.831 fuzz runs,
+  35 mutantes sin sobrevivientes y load smoke verde.
+
+### Fase 2 - Persistencia Bitcask durable
+
+Estado: IMPLEMENTADA, NO RECERTIFICADA
+
+Implementado:
+
+- Segmentos append-only, KeyDir, CRC, replay acotado, rotacion y compaction.
+- API eventual/durable; PERSISTENT confirma despues de `sync_data`.
+- Flush por umbral y timer, sync coordinado al apagar y fallback en `Drop`.
+- Protocolo de fsync de directorio para create/rotate/rename/delete.
+- Recovery por `SIGKILL`, rollback de append, limpieza de temporales y
+  telemetria de fallos.
+- Property tests, Miri, fuzz, mutacion y restore drill verdes. Carga NVMe
+  ejecutada como sonda smoke (1 s, sin warm-up, una repeticion); no es un
+  baseline de capacidad. Ver condiciones completas y variacion entre
+  corridas en `roadmap/fase_2_cierre.md`.
+
+Fuera de alcance: pipeline async, `io_uring`/`O_DIRECT` (Fase 4.1),
+encryption-at-rest (Fase 5.1/8) y replicacion (Fase 7).
+
+Fuente de cierre: `roadmap/fase_2_cierre.md`.
+
+Evidencia:
+
+- `artifacts/verify/fase2/latest.json`.
+- `artifacts/verify/fase2-testing/latest.json`.
+- Gate profundo `20260727T011154Z`: 24 tests, 1.947 fuzz runs, 23 mutantes
+  sin sobrevivientes.
+- Load smoke NVMe verde en la sonda de 1 segundo descrita arriba; pendiente
+  un benchmark reproducible (warm-up, repeticiones, concurrencia variable,
+  dataset mayor a RAM) antes de comparar Disk vs Hybrid como capacidad real.
+
+### Fase 3 - Motor hibrido RAM + disco
+
+Estado: IMPLEMENTADA, NO RECERTIFICADA
+
+Implementado:
+
+- Approx-LFU/LRU, eviction persist-before-remove y capacidad acotada.
+- Promotion por umbral con publicacion unica bajo concurrencia.
+- Rollback ante fallo de eviction/promotion y orden disk-first por placement.
+- TTL proactivo en RAM/KeyDir e `items` logicos sin duplicados.
+- Telemetria de latencias, fallos y remociones TTL.
+- Matriz con properties, Loom, Miri, SCA, fuzz, mutacion, smoke y carga.
+
+Fuera de alcance: HOT estrictamente RAM-only, WARM async, `io_uring`, seguridad
+de red y comparaciones de producto. Se cierran en Fases 4-6.
+
+Fuente de cierre: `roadmap/fase_3_cierre.md`.
+
+Evidencia:
+
+- `artifacts/verify/fase3/latest.json`: `20260727T021536Z`, 79 tests
+  contabilizados, 0 fallos.
+- `artifacts/verify/fase3-testing/latest.json`: `20260727T021601Z`, 23 tests,
+  23.001 fuzz runs y 20 mutantes sin sobrevivientes.
+- `artifacts/load/fase3-full/1785119025778/report.json`: 12 corridas Hybrid,
+  0 operaciones fallidas y eviction real en las seis corridas del escenario.
+
+### Fase 4 - Policy Engine estricto
+
+Estado: IMPLEMENTADA, NO RECERTIFICADA; 4.A-4.D DEBEN PASAR EL GATE PRE-FASE 5
+
+Contrato obligatorio:
+
+- `HOT`: `SET -> RAM -> ACK`; cero disk writes/tombstones/sync.
+- `WARM`: `SET -> RAM -> enqueue -> ACK`; persistencia eventual async.
+- `COLD`: disco como fuente primaria; promotion solo por regla explicita.
+- `PERSISTENT`: `SET -> append -> sync_data -> publish/ACK`.
+
+Entregables:
+
+- Policy decisions fuera de branches ad-hoc del caso de uso (4.A cerrado).
+- HOT con capacidad estricta y cero I/O; WARM con
+  `reserve -> RAM -> enqueue -> ACK`, rollback y eviction por version
+  (4.B cerrado).
+- Matriz 4x4, DELETE/TTL class-aware y serializacion por clave cerrados en
+  4.C con gate profundo y mutation sin sobrevivientes.
+- Tracking de frecuencia y promotion/demotion configurables.
+- Metricas por clase: accepted, rejected, queued, persisted, promoted,
+  demoted, deleted, expired, durable ACK y lag.
+- Histogramas p50/p90/p99/p99.9/p99.99, spans comando->policy->cache->WARM->WAL,
+  alertas tipadas y runbook operativo (4.D implementada).
+
+Tests obligatorios:
+
+- `hot_set_has_zero_disk_writes`.
+- `hot_capacity_pressure_never_persists_hot`.
+- `warm_set_ack_before_durable_flush`.
+- `warm_queue_eventually_persists`.
+- `warm_crash_window_is_explicit`.
+- `persistent_use_case_set_requires_sync_before_ack` (cubierto en Fase 2).
+- `durable_ack_survives_sigkill_and_replay` (cubierto en Fase 2).
+- `cold_delete_reports_existing_key` (cubierto en 4.C).
+- `stats_count_unique_logical_items` (cubierto en Fase 3).
+- `expired_disk_record_is_removed_from_live_index` (cubierto en Fase 2).
+
+DoD:
+
+- Todos los tests anteriores pasan.
+- `artifacts/verify/fase4/` contiene JSON, log y `latest.json`.
+- El contrato publico documenta consistencia y ventana de perdida por clase.
+
+Documento de cierre: `roadmap/fase_4_cierre.md`.
+
+Evidencia 4.A:
+
+- `artifacts/verify/fase4a/latest.json`: `20260727T034020Z`, 19.788 ms,
+  90 tests contabilizados, 0 fallos.
+- `artifacts/verify/fase4a-testing/latest.json`: `20260727T025232Z`,
+  148.942 ms, Miri/SCA/mutation verdes y 0 mutantes sobrevivientes.
+
+Evidencia 4.B:
+
+- `artifacts/verify/fase4b/latest.json`: `20260727T080204Z`, 134 tests
+  contabilizados, 0 fallos y 1 ignorado.
+- `artifacts/verify/fase4b-testing/latest.json`: `20260727T080233Z`, 25 tests,
+  47.884 fuzz runs y 36 mutantes sin sobrevivientes ni timeouts.
+
+Evidencia 4.C cerrada:
+
+- `artifacts/verify/fase4c/latest.json`: `20260727T225749Z`, 115.488 s,
+  149 tests contabilizados, 0 fallos y 1 fixture ignorado.
+- `artifacts/verify/fase4c-testing/latest.json`: `20260727T230151Z`,
+  104.263 s; matriz, Loom, Miri, SCA y 4.925 ejecuciones fuzz sin crashes.
+- `artifacts/verify/fase4c-mutation/latest.json`: `20260727T230143Z`, 68
+  mutantes, 8 capturados, 60 no viables, 0 sobrevivientes y 0 timeouts; el
+  SHA-256 del alcance es validado por el gate profundo.
+
+Evidencia 4.D implementada:
+
+- `artifacts/verify/fase4d/latest.json`: `20260728T020240Z`, 13.882 s,
+  173 tests contabilizados, 0 fallos y 1 ignorado.
+- `artifacts/verify/fase4d-testing/latest.json`: `20260728T030446Z`,
+  fallo en mutation; unitarias, integracion, Miri, SAST/SCA y fuzz pasaron.
+  Mutation reporto 143 mutantes, 63 capturados, 23 no viables y 57
+  sobrevivientes antes del hardening de tests. Falta repetir el gate profundo
+  con los cambios actuales.
+- `artifacts/verify/fase4-testing/latest.json`: `20260728T024018Z`, fallo
+  por arrastrar `fase4d-testing`; no cierra Fase 4.
+
+### Fase 4.1 - Pipeline de escritura optimizado
+
+Estado: IMPLEMENTADA, NO RECERTIFICADA; 4.1.A-4.1.E DEBEN PASAR EL GATE PRE-FASE 5
+
+Ya existe:
+
+- Contratos de comando, secuencia, replay idempotente, admision y salud WARM.
+- Cola bounded particionada, workers persistentes, batching adaptativo
+  ops/bytes/tiempo, backpressure tipado, retry/degradacion, metricas y
+  `DiskWarmBatchSink` independiente del backend.
+- Seis variables bounded cargadas y validadas desde `.env`.
+- `ULTRA_KV_WAL_SYNC_EVERY_N_WRITES`.
+- `ULTRA_KV_WAL_SYNC_MAX_INTERVAL_MS`.
+- Telemetria de flush y profundidad maxima observada.
+- Timer real independiente de nuevas escrituras.
+- Admision terminal, drain de permisos/cola/in-flight, sync final y detencion
+  acotada de workers.
+
+Pendiente:
+
+- Mutation vigente de 4.1.D con 0 sobrevivientes.
+- Reporte 4.1.E schema v2 con cinco repeticiones, budgets p99 y soak mayor
+  que RAM.
+- Gate global `./scripts/verify_fase4_1_testing.sh full` en estado `ok`.
+
+Variables implementadas en 4.1.A:
+
+- `ULTRA_KV_WARM_WORKER_THREADS`.
+- `ULTRA_KV_WARM_QUEUE_CAPACITY`.
+- `ULTRA_KV_WARM_ENQUEUE_TIMEOUT_MS`.
+- `ULTRA_KV_WARM_PERSISTENCE_TIMEOUT_MS`.
+- `ULTRA_KV_WAL_BATCH_MAX_OPS`.
+- `ULTRA_KV_WAL_BATCH_MAX_BYTES`.
+- `ULTRA_KV_WAL_BATCH_MIN_MS`.
+- `ULTRA_KV_WAL_BATCH_MAX_MS`.
+
+Documento de cierre: `roadmap/fase_4_1_cierre.md`.
+
+Evidencia 4.1.A:
+
+- `artifacts/verify/fase4_1a/latest.json`: `20260727T034040Z`, 9.077 ms,
+  100 tests contabilizados y 0 fallos.
+- `artifacts/verify/fase4_1a-testing/latest.json`: `20260727T032937Z`,
+  629.468 ms, 3.749.795 fuzz runs, Loom/Miri verdes y 0 mutantes
+  sobrevivientes.
+
+Evidencia 4.1.B:
+
+- `artifacts/verify/fase4_1b/latest.json`: `20260727T064646Z`, 127 tests
+  contabilizados y 0 fallos.
+- `artifacts/verify/fase4_1b-testing/latest.json`: `20260727T063751Z`,
+  430.268 fuzz runs y 69 mutantes sin sobrevivientes.
+
+Evidencia 4.1.C:
+
+- `artifacts/verify/fase4_1c/latest.json`: `20260727T205542Z`, 149 tests,
+  0 fallos y 1 ignorado.
+- `artifacts/verify/fase4_1c-testing/latest.json`: `20260727T210005Z`,
+  Loom/Miri/SCA verdes, 16.034 fuzz runs y 51 mutantes sin sobrevivientes.
+
+Evidencia 4.1.D implementada:
+
+- `artifacts/verify/fase4_1d/latest.json`: `20260728T020310Z`, 9.914 s,
+  178 tests contabilizados, 0 fallos y 1 ignorado.
+- `artifacts/verify/fase4_1d-testing/latest.json`: `20260727T235144Z`,
+  4.278.488 ms, Miri verde y fuzz `direct_io_contract` con 4.214 ejecuciones
+  sin crashes. El JSON vigente no registra mutation; falta recertificar.
+
+Evidencia 4.1.E implementada:
+
+- `artifacts/verify/fase4_1e/latest.json`: `20260728T020337Z`, 43.582 s,
+  allocation gate, benchmark compilable, soak compilable y Clippy verde.
+- `artifacts/verify/fase4_1e-testing/latest.json`: `20260727T234159Z`,
+  46.670 s y comparacion Criterion POSIX/io_uring ejecutada.
+- `reports/fase4_1e/latest.json`: NVMe `<NVME_DATA_ROOT>`,
+  ext4, payload 256 B, batch de 16 operaciones, 50 muestras, warm-up 2 s y
+  medicion 8 s. Falta schema v2, cinco repeticiones y soak mayor que RAM con
+  el script actual.
+
+### Fase 5 - SDK Rust profesional
+
+Estado: EN PROGRESO
+
+La separación de destinos y el SDK común se ejecuta mediante
+`roadmap/motores_independientes_sdk_unificado.md` y ADR 0011. MI.0 está cerrada;
+MI.1-MI.7 están funcionalmente implementadas y no recertificadas globalmente.
+
+Ya existe:
+
+- `UltraKvClient` con `hot`, `shared_nothing`, `warm`, `cold` y `persistent`.
+- Cinco pools persistentes bounded, cancel-safe y con timeout tipado.
+- Contrato v2 con destino y `request_id`, validación estricta de correlación y
+  errores tipados.
+- Endpoints v2 independientes para los cinco motores.
+- HotEngine y SharedNothingEngine RAM-only con targets y topologías distintas.
+- Shared-Nothing puede servir el mismo protocolo targeted v2 con
+  `ULTRA_KV_SHARED_NOTHING_PROTOCOL=v2`; el modo v1 permanece compatible.
+- Cliente `ShardedEngineKvClient` v2 que conserva routing por hash y ejecución
+  en el worker propietario.
+- WarmEngine con RAM/pipeline/Bitcask propios, ColdEngine eventual disk-only y
+  PersistentEngine durable disk-only.
+- `UnifiedGateway` stateless con pool bounded por destino y backpressure.
+- Runtime `all` y E2E que prueban cinco valores independientes para la misma
+  clave mediante rutas directas y unificadas.
+- Evidencia focal verde en `artifacts/verify/mi1-protocol-foundation/latest.json`
+  y `artifacts/verify/mi2-hot-engine/latest.json`.
+
+Pendiente:
+
+- Health/readiness y estado degraded por destino en el gateway.
+- RED/USE para pools SDK/gateway, tracing y caos de backend aislado.
+- Compatibilidad con handshake Native v1.
+- Ejecutar cobertura canónica vigente, mutation MI.3-MI.7, fuzz, Miri/Loom,
+  recovery, soak NVMe y comparación de overhead directo/unificado.
+
+### Fase 5.1 - Dual Protocol Gateway obligatorio
+
+Estado: NO INICIADA
+
+Puertos por defecto:
+
+- RESP: `6379`, configurable con `ULTRA_KV_RESP_BIND_ADDR`.
+- Native: `7380`, configurable con `ULTRA_KV_NATIVE_BIND_ADDR`.
+
+Comandos comunes minimos:
+
+- `PING`, `GET`, `SET`, `DEL`, `INFO`.
+
+RESP:
+
+- Compatible con clientes Redis para el subconjunto soportado.
+- Respuestas estables: OK, bulk string, nil, integer y error.
+- Parser incremental con limites y fuzzing.
+
+Native v1:
+
+- Header: `version`, `opcode`, `flags`, `request_id`, `key_len`, `value_len`.
+- Payload + attrs TLV/map binario + CRC obligatorio.
+- Handshake previo: version, capabilities y autenticacion.
+- Capacidades negociables: compression y encryption.
+- SET avanzado en una operacion con attrs:
+  `storage`, `ttl`, `compression`, `encrypt`, `replicas`, `priority`.
+
+Seguridad minima:
+
+- Auth obligatoria configurable y comparacion resistente a timing.
+- Limites/cuotas por identidad autenticada.
+- Timeout de handshake y negociacion de capacidades.
+- Codigos de error deterministas sin filtrar paths o detalles internos.
+- TLS definido para despliegues fuera de loopback/red confiable.
+
+Contract tests:
+
+- RESP y Native producen el mismo estado mediante el mismo Command Layer.
+- Version no soportada, auth invalida, capability mismatch y CRC invalido.
+- Fuzzing de ambos parsers sin panic ni asignaciones no acotadas.
+
+### Fase 6 - Concurrencia, observabilidad y performance
+
+Estado: EN PROGRESO PARCIAL
+
+Ya existe:
+
+- Criterion, tests de asignacion y framework de escenarios.
+- Percentiles p50/p90/p95/p99/p99.9 y reportes JSON/CSV/HTML/Markdown/SVG.
+- Comparaciones historicas contra Redis-like engines.
+- Un unico `benchmark_framework`; el runner legado fue retirado y
+  `scripts/run_benchmarks.sh` conserva compatibilidad de flags/artefactos.
+- Esquema de reporte v8 con operaciones por tipo, bytes logicos, contadores
+  completos de WAL/segmentos/recovery/compaction, gauges finales y metricas
+  derivadas de almacenamiento sin instrumentacion por operacion. Declara el
+  ciclo de preparacion, mantiene checkpoints atomicos y reutiliza un baseline
+  verificado solo cuando las escrituras pueden restaurarse completamente.
+- Perfiles BitcaskEngine eventual/COLD y durable/PERSISTENT comparables con
+  Disk/Persistent. PUT no expirante usa valores deterministas y relee fuera de
+  la ventana medida cada clave que recibio ACK; fallos o corrupcion invalidan
+  el caso.
+- BitcaskEngine microagrupa SET por clave con cola bounded, usa un sync por
+  lote durable, mantiene lectores persistentes con pool alineado y ejecuta el
+  check de compactación en background. Los tamaños de segmento 8/64/256 MiB y
+  POSIX/io_uring siguen pendientes de evidencia comparativa actual.
+
+Pendiente:
+
+- Corregir paths relativos que generan reportes anidados.
+- Comparar UltraKV vs Redis usando RESP en ambos.
+- Comparar RESP vs Native dentro de UltraKV con la misma matriz.
+- Repeticiones suficientes, intervalos de confianza y datasets mayores a RAM.
+- Perf/Flamegraph, contention profiling y regresion automatica de p99.
+- Extender los spans OpenTelemetry existentes a los gateways futuros y cerrar
+  presupuestos de overhead bajo carga.
+
+### Fase 7 - Escalabilidad y cluster
+
+Estado: NO INICIADA
+
+Objetivo: convertir el single-node en un cluster con ownership de keys,
+routing transparente y red privada verificable, sin fingir memoria compartida
+fisica ni duplicar todo en todos los nodos.
+
+Subfases obligatorias:
+
+- 7.A Node identity y VPC-only: `node_id`, private IP, region, zone, capacity,
+  health local y rechazo de trafico publico node-to-node.
+- 7.B Shard map global: consistent hashing o hash slots, ownership de keys,
+  versionado de mapa y cache de routing en memoria.
+- 7.C Routing/RPC: resolver local/remoto, forwarding GET/PUT, redirecciones,
+  pooling entre nodos y errores deterministas cuando el owner no esta
+  disponible.
+- 7.D Replication/failover: primary/replica, quorum o consenso, selective
+  replication para hot/critical/session data y promocion controlada.
+- 7.E Rebalancing: migracion de shards online, background sync, validacion de
+  checksums y zero downtime expansion.
+- 7.F Unified Memory Fabric: namespace logico global, `GlobalKeySpace`, shard
+  resolver, co-location de requests por nodo, locality awareness y hot-key
+  replication.
+- 7.G Cluster observability/chaos: metricas por nodo de CPU, RAM, NVMe,
+  request rate, lag de replication, routing latency, partitions y recovery.
+
+Entregables generales:
+
+- Sharding estable y rebalancing.
+- Membresia/descubrimiento.
+- Replicacion y consenso con quorum.
+- Backpressure de replicacion y recovery de snapshots.
+- mTLS o identidad de nodo, rotacion de credenciales y autorizacion.
+- Aislamiento de tenant desde la derivacion de clave.
+- Chaos tests deterministas: crash, partition y latency.
+
+No implementado todavia: no existe shard map, routing remoto, RPC entre nodos,
+replicacion, failover ni migration. Hasta cerrar esta fase, el producto sigue
+siendo single-node.
+
+### Fase 8 - Release de producto base
+
+Estado: NO INICIADA
+
+Resultado esperado:
+
+- Single-node production-ready antes de habilitar cluster por defecto.
+- Documentacion operativa, migraciones, backup/restore y compatibilidad.
+- Matriz de soporte Linux/filesystem/hardware.
+- SLO de disponibilidad, durabilidad y p99.
+- Release reproducible con SBOM, auditoria de dependencias y artefactos firmados.
+
+### Fase 9 - Document DB / Mongo-like layer
+
+Estado: NO INICIADA
+
+Objetivo: agregar una capa documental sobre el motor KV sin romper el core ni
+duplicar el Command Layer.
+
+Entregables:
+
+- Collections (`users`, `orders`, `sessions`) con namespace estable.
+- Modelo `Document { id, data }` basado en `serde_json::Value` inicialmente.
+- API documental: `insert`, `get(collection, id)`, `delete` y update parcial.
+- Modos por documento: `Cache`, `Database` y `Hybrid`, mapeados a las clases
+  HOT/WARM/COLD/PERSISTENT sin saltarse policy.
+- Index registry por `collection.field`.
+- Hash index para igualdad, BTree/range index para comparaciones y composite
+  index como extension posterior.
+- Query JSON con `$eq`, `$gt`, `$lt`, `$in`, `$and` y `$or`.
+- Query optimizer con seleccion de indice y fallback controlado a scan.
+- Escrituras atomicas por documento, WAL/retry a nivel documento y recovery.
+- En cluster, fan-out queries, merge, sort, paginate y deduplicate.
+
+Gates minimos: contract tests KV/document, property tests de queries, fuzz de
+parser JSON, mutation de optimizer, recovery de indices y benchmarks con y sin
+indice.
+
+### Fase 10 - Realtime DB / Subscriptions
+
+Estado: NO INICIADA
+
+Objetivo: convertir writes documentales en eventos consumibles por clientes
+sin confundir observabilidad interna con realtime de producto.
+
+Entregables:
+
+- Event model `Insert`, `Update`, `Delete` con collection, document id,
+  version y timestamp logico.
+- Event Bus interno conectado a cada write confirmado.
+- Subscription engine por documento, collection y query.
+- WebSocket o streaming layer con backpressure, limites y auth.
+- Event log durable y replay on reconnect para eventos no entregados.
+- Live queries: query inicial, watch de cambios y reevaluacion incremental.
+- Registry de subscribers local y, en cluster, registry global por shard/nodo.
+- Presence, heartbeat, session tracking y expiracion de sesiones.
+- Ordering por key/documento y estrategia explicita para orden distribuido.
+
+Gates minimos: tests de entrega exacta/duplicada, reconnect replay, backpressure
+de clientes lentos, fuzz de mensajes, chaos de desconexion y metricas de lag.
+
+### Fase 11 - Analytics / Aggregations Engine
+
+Estado: NO INICIADA
+
+Objetivo: separar OLTP y OLAP para consultas agregadas y analitica en tiempo
+real alimentada por eventos confirmados.
+
+Entregables:
+
+- Separacion de ruta OLTP (`DB Engine`) y OLAP (`Analytics Engine`).
+- Event mirror desde writes/realtime hacia ingestion analitica.
+- Pipeline de ingestion con orden, idempotencia y backpressure.
+- Aggregation engine: `count`, `sum`, `avg`, `min`, `max` y `group by`.
+- Materialized views con actualizaciones incrementales.
+- Streaming aggregations con sliding y tumbling windows.
+- DSL tipo SQL-lite con parser, execution engine y optimizer basico.
+- Columnar storage opcional para scans analiticos.
+- En cluster, scatter/gather, parallel aggregation por shard y merge final.
+
+Gates minimos: property tests de agregaciones, replay idempotente, mutation de
+planner, benchmarks de vistas materializadas, fuzz de DSL y soak con eventos
+continuos.
+
+### Fase 12 - Paridad selectiva con Redis y estrategia de producto
+
+Estado: NO INICIADA
+
+Fuente: `promt/Roadmap09.md`.
+
+Objetivo: definir y ejecutar un subconjunto deliberado de compatibilidad Redis
+sin perseguir paridad total ni diluir el foco de UltraKV como motor hibrido
+con durabilidad por clave.
+
+Dependencias: Fase 5.1 cerrada para Command Layer, RESP/Native, auth basica y
+TLS; Fase 4 cerrada para contrato por clase; Fase 8 antes de compromisos
+comerciales publicos.
+
+#### 12.A - Decisiones de producto y alcance
+
+Estado: NO INICIADA
+
+Entregables:
+
+- ADR de licencia y sostenibilidad: BSL/FSL u otra licencia con estrategia
+  anti-SaaS, alternativas consideradas y revision legal pendiente explicita.
+- Modelo open core: motor base autohosted, cluster/quorum, ACL avanzadas,
+  rate limiting empresarial y dashboards como posibles capas comerciales.
+- Registro de marca "UltraKV" y regla de uso para forks/servicios externos.
+- Plan de servicio administrado propio UltraKV Cloud condicionado al cierre
+  tecnico de Fase 5.1 y a revision legal/comercial.
+- Documento publico de durabilidad por clave para HOT/WARM/COLD/PERSISTENT:
+  garantias, ventanas de perdida, ACK y eleccion por operacion.
+- Lista cerrada del subconjunto RESP v1: strings, expiracion e introspection
+  basica (`PING`, `INFO`, `COMMAND`) antes de agregar estructuras nuevas.
+- ADR de alcance: se priorizan hashes y sorted sets; se excluye paridad total.
+
+DoD: ADRs en `roadmap/adr/`, referencias desde Fase 5.1/Fase 4, y ningun
+documento publico promete garantias no cerradas por gates.
+
+#### 12.B - Estructuras Redis core acotadas
+
+Estado: NO INICIADA
+
+Alcance:
+
+- Hashes: `HSET`, `HGET`, `HDEL`, `HGETALL`, `HEXISTS` y expiracion por campo
+  solo si el contrato de clase lo permite sin ambiguedad.
+- Sorted sets: `ZADD`, `ZRANGE`, `ZRANGEBYSCORE`, `ZREM`, `ZSCORE`, `ZCARD`.
+- Cada hash/sorted set respeta HOT/WARM/COLD/PERSISTENT igual que una clave
+  string; no hay bypass de policy ni de durabilidad.
+- Limites configurables por entorno: campos/miembros, valor por campo,
+  miembros por sorted set y bytes maximos antes de asignar.
+- Command Layer traduce RESP/Native sin filtrar detalles de protocolo a
+  domain/application.
+
+Gates minimos: `hash_operations_respect_storage_class`,
+`sorted_set_range_query_matches_reference_model`,
+`hash_field_limits_enforced_before_allocation`,
+`sorted_set_persistent_survives_sigkill_and_replay`, fuzz de RESP/Native y
+mutation de comparacion de scores.
+
+#### 12.C - ACL granular y rate limiting nativo
+
+Estado: NO INICIADA
+
+Alcance:
+
+- ACL por identidad autenticada, patron de key, comando y categoria
+  (`read`, `write`, hashes, sorted sets) acotada al subconjunto soportado.
+- Evaluacion de ACL en Command Layer antes de tocar domain/application.
+- Rate limiting nativo por identidad y patron de key, con ventana deslizante
+  configurable, rechazo determinista y sin sleeps en hot path.
+- Errores de ACL/rate limit deterministas y sin filtrar paths, reglas internas
+  ni existencia de claves no autorizadas.
+
+Gates minimos: `acl_denies_command_outside_granted_pattern`,
+`acl_category_covers_new_data_structures_from_fase12`,
+`rate_limiter_rejects_deterministically_under_window_pressure`,
+`rate_limiter_never_uses_sleep_for_synchronization` y fuzz de patrones ACL.
+
+#### 12.D - Backlog explicito fuera de alcance v1
+
+Estado: NO INICIADA DOCUMENTAL
+
+Excluido en v1 salvo ADR nuevo con demanda real:
+
+- Lua scripting/functions.
+- Pub/Sub.
+- Streams con NACK y consumer groups.
+- Motor de busqueda/query tipo Redis Search.
+- Vector sets/vector search.
+- JSON nativo compatible RedisJSON y mutaciones por path; no bloquea la Fase
+  9 Document DB, que tiene su propio contrato.
+- Time series.
+- Estructuras probabilisticas: Bloom, Cuckoo, Count-min, Top-k, t-digest.
+- Array de proposito general tipo Redis 8.8.
+
+Regla: ningun item excluido se implementa por "paridad de features". Se
+reabre solo con ADR que justifique prioridad sobre cluster, seguridad,
+operacion y cierre de producto.
+
+Nota: el motor de busqueda/query excluido aqui es paridad tipo Redis Search
+full-text/vector. No invalida el query engine documental basico de Fase 9.
+
+## 9. Gates obligatorios de production-ready
+
+Estos gates aplican primero al release single-node de Fase 8. Las fases 9-12
+agregan sus propios gates antes de poder llamarlas production-ready. Fase 12
+incluye compatibilidad Redis y seguridad de producto.
+
+### Correctitud
+
+- Semanticas HOT/WARM/COLD/PERSISTENT completas.
+- DEL, TTL, stats y transitions cubiertos por tests.
+- Fuzzing de disco y red con limites de memoria.
+
+### Durabilidad
+
+- ACK PERSISTENT posterior a sync verificable.
+- Crash-recovery por proceso real, incluyendo compaction y shutdown abrupto.
+- Backup/restore y compatibilidad de formato versionada.
+
+### Seguridad
+
+- Threat model documentado.
+- Auth, TLS, limites, timeouts y manejo seguro de errores.
+- ACL por comando/patron e identidad, y rate limiting nativo si Fase 12 esta
+  incluida en el release.
+- `cargo audit`/deny y politica de actualizacion de dependencias.
+- Sin secretos en repo o reportes.
+
+### Performance
+
+- Benchmark mismo protocolo contra Redis.
+- Baseline estable con repeticiones y regresion automatica.
+- Presupuestos p99/p99.9 por clase y hardware documentado.
+
+### Operacion
+
+- Shutdown graceful, health/readiness y configuracion validada.
+- Tracing + OpenTelemetry, metricas y alertas.
+- Runbook de disco lleno, corrupcion, recovery y saturacion.
+
+### Evidencia
+
+- `cargo fmt`, `cargo check`, `cargo test` y Clippy estricto en verde.
+- Miri/fuzz/chaos ejecutados donde corresponda.
+- Artefactos JSON/log inmutables y `latest.json` por fase.
+
+## 10. Orden recomendado de implementacion
+
+1. Cerrar health/readiness, degradación y observabilidad de pools/gateway.
+2. Ejecutar cobertura y mutation focal de MI.3-MI.7 con el alcance vigente.
+3. Completar recovery/chaos y soak NVMe de WARM/COLD/PERSISTENT.
+4. Versionar el frame Bitcask y crear exportación/importación explícita MI.8.
+5. RESP + Native v1 con autenticacion, limites y handshake.
+6. Unificar benchmarks y ejecutar comparaciones direct/unified y RESP justas.
+7. Repetir gates globales de Fase 4/4.1 y recertificación MI.9.
+8. Hardening de release single-node.
+9. Fase 12 Redis Parity selectiva: ADRs de producto, RESP v1 cerrado,
+   hashes/sorted sets, ACL granular, rate limiting y backlog excluido.
+10. Fase 7.A-G cluster: node identity, VPC-only, shard map, routing, RPC,
+   replication/failover, rebalancing y unified memory fabric.
+11. Fase 9 Document DB: collections, documents, modes, indexes y queries.
+12. Fase 10 Realtime DB: event bus, subscriptions, streaming y replay.
+13. Fase 11 Analytics/OLAP: ingestion, aggregations, materialized views,
+    streaming windows y DSL.
+
+## 11. Evidencia actual auditada
+
+Auditoria local 2026-07-29:
+
+- `cargo fmt --check`: OK.
+- La suite instrumentada del gate de cobertura finalizo sin tests fallidos;
+  la fixture de `SIGKILL` permanece ignorada en el target normal porque el
+  test padre la ejecuta como subproceso.
+- Clippy estricto global: OK.
+- `artifacts/verify/pre5-coverage/20260729T062627Z.json`: baseline anterior a
+  las integraciones shared-nothing y BitcaskEngine, modo `full`, estado `ok`;
+  cubria 991/991 funciones, 8.237/8.237 lineas, 14.304/14.304 regiones,
+  1.032/1.032 ramas y 42/42 archivos canonicos. Ya no certifica el alcance
+  actual.
+- `artifacts/verify/shared-nothing-engine/latest.json`: gate focal del motor
+  owner-thread; no sustituye cobertura, mutation ni recertificacion global.
+- `artifacts/verify/mi1-mutation/latest.json`: cero sobrevivientes en el scope
+  registrado de protocolo MI.1.
+- Los contratos focales de cinco motores, pools SDK, gateway y runtime `all`
+  están verdes en
+  `artifacts/verify/mi3-mi7-independent-engines/latest.json`; fueron añadidos
+  después del baseline canónico pre-Fase 5.
+- Loom, Miri, cargo-deny, fuzz, E2E funcional por fase y load smoke: OK donde
+  hay artefactos; el E2E del stack operacional sigue pendiente.
+- Mutation global 4.D y gate profundo Fase 4: pendientes de recertificacion.
+- `artifacts/verify/fase0/latest.json`: corrida verde disponible.
+- `artifacts/verify/fase0-testing/latest.json`: gate profundo verde disponible.
+- `artifacts/verify/fase1/latest.json`: corrida principal verde disponible.
+- `artifacts/verify/fase1-testing/latest.json`: gate profundo verde disponible.
+- `artifacts/verify/fase2/latest.json`: corrida principal verde disponible.
+- `artifacts/verify/fase2-testing/latest.json`: gate profundo verde disponible.
+- `artifacts/verify/fase3/latest.json`: corrida principal verde disponible.
+- `artifacts/verify/fase3-testing/latest.json`: gate profundo verde disponible.
+- `artifacts/verify/fase4c/latest.json`: corrida principal verde disponible.
+- `artifacts/verify/fase4c-testing/latest.json`: gate profundo verde disponible.
+- `artifacts/verify/fase4c-mutation/latest.json`: mutation sin sobrevivientes.
+- `artifacts/verify/fase4d/latest.json`: gate estructural verde disponible.
+- `artifacts/verify/fase4d-testing/latest.json`: ultimo gate profundo fallido
+  por mutantes sobrevivientes.
+- `artifacts/verify/fase4_1d/latest.json`: gate estructural verde disponible.
+- `artifacts/verify/fase4_1d-testing/latest.json`: tests/Miri/fuzz verdes,
+  mutation vigente pendiente.
+- `artifacts/verify/fase4_1e/latest.json`: tooling y allocation gate verdes.
+- `artifacts/verify/fase4_1e-testing/latest.json`: benchmark inicial verde;
+  schema v2/soak pendiente con script actual.
+- `artifacts/load/fase3-full/1785119025778/report.json`: baseline Hybrid con
+  condiciones reproducibles y eviction verificada por contadores.
+- El snapshot no es un worktree Git reconocible; no hay historial local para
+  validar convenciones de commit o trazabilidad de cambios.
+
+Fases 0-3, 4.C y 4.1.C no mantienen defectos funcionales conocidos dentro de
+sus alcances. Para recertificarlas falta hacer scope-aware los gates historicos
+de Fases 0/1, recertificar 4.D, 4.1.D y 4.1.E, cerrar E2E/seguridad/soak y
+ejecutar los gates globales de Fase 4, Fase 4.1 y pre-Fase 5.

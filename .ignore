@@ -1,0 +1,10 @@
+/target
+/artifacts
+/reports
+/data
+/fuzz/artifacts
+/fuzz/corpus
+/fuzz/target
+/mutants.out
+/mutants.out.old
+/observability/runtime-logs

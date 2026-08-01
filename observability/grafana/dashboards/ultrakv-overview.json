@@ -1,0 +1,183 @@
+{
+  "annotations": {"list": []},
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 0},
+      "id": 1,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [{"expr": "sum by (operation, result) (rate(ultrakv_tcp_requests_total[1m]))", "legendFormat": "{{operation}} {{result}}", "refId": "A"}],
+      "title": "TCP Operations",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 0},
+      "id": 2,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [{"expr": "histogram_quantile(0.99, sum by (le, operation) (rate(ultrakv_tcp_request_duration_seconds_bucket[5m])))", "legendFormat": "{{operation}} p99", "refId": "A"}],
+      "title": "Request Tail Latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 0},
+      "id": 3,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "ultrakv_tcp_active_connections", "legendFormat": "active", "refId": "A"},
+        {"expr": "ultrakv_tcp_peak_connections", "legendFormat": "peak", "refId": "B"}
+      ],
+      "title": "Connections",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "id": 4,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "ultrakv_warm_queue_depth", "legendFormat": "partition {{partition}} depth", "refId": "A"},
+        {"expr": "ultrakv_warm_queue_capacity", "legendFormat": "partition {{partition}} capacity", "refId": "B"}
+      ],
+      "title": "WARM Queue",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "id": 5,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "ultrakv_wal_pending_writes", "legendFormat": "pending", "refId": "A"},
+        {"expr": "rate(ultrakv_wal_sync_failures_total[5m])", "legendFormat": "sync failures/s", "refId": "B"}
+      ],
+      "title": "WAL Durability",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 16},
+      "id": 6,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "rate(otelcol_receiver_accepted_spans_total[5m])", "legendFormat": "spans accepted/s", "refId": "A"},
+        {"expr": "rate(otelcol_exporter_send_failed_spans_total[5m])", "legendFormat": "spans failed/s", "refId": "B"},
+        {"expr": "count({__name__=~\"ultrakv_.+\"})", "legendFormat": "UltraKV series", "refId": "C"}
+      ],
+      "title": "Telemetry Pipeline And Cardinality",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 24},
+      "id": 7,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "sum(rate(ultrakv_cache_access_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(ultrakv_cache_access_total[5m])), 1)", "legendFormat": "hit ratio", "refId": "A"}
+      ],
+      "title": "Cache Hit Ratio",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 24},
+      "id": 8,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "process_resident_memory_bytes", "legendFormat": "RSS bytes", "refId": "A"},
+        {"expr": "process_threads", "legendFormat": "threads", "refId": "B"},
+        {"expr": "process_open_fds", "legendFormat": "open fds", "refId": "C"}
+      ],
+      "title": "Process Resources",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 24},
+      "id": 9,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "ultrakv_warm_duration_seconds{quantile=\"0.99\"}", "legendFormat": "{{stage}} p99", "refId": "A"},
+        {"expr": "ultrakv_warm_queue_lag_seconds", "legendFormat": "partition {{partition}} lag p99", "refId": "B"}
+      ],
+      "title": "WARM Tail Latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 32},
+      "id": 10,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "sum by (class, event) (rate(ultrakv_policy_events_total[5m]))", "legendFormat": "{{class}} {{event}}", "refId": "A"},
+        {"expr": "sum by (source, target, result) (rate(ultrakv_policy_transitions_total[5m]))", "legendFormat": "{{source}} to {{target}} {{result}}", "refId": "B"}
+      ],
+      "title": "Storage Policy",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 32},
+      "id": 11,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "ultrakv_disk_resources", "legendFormat": "{{resource}}", "refId": "A"},
+        {"expr": "sum by (operation, result) (rate(ultrakv_disk_operations_total[5m]))", "legendFormat": "{{operation}} {{result}}", "refId": "B"}
+      ],
+      "title": "Bitcask And Compaction",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 40},
+      "id": 12,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "ultrakv_direct_io_resources", "legendFormat": "{{resource}}", "refId": "A"},
+        {"expr": "rate(ultrakv_direct_io_events_total{event=~\"short_writes|eagain_retries|queue_full|cqe_errors|cancellations|fallback_activations\"}[5m])", "legendFormat": "{{event}}/s", "refId": "B"}
+      ],
+      "title": "Direct I/O Resources And Errors",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "ultrakv-prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 40},
+      "id": 13,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}},
+      "targets": [
+        {"expr": "increase(ultrakv_observability_dropped_log_records_total[5m])", "legendFormat": "dropped logs", "refId": "A"},
+        {"expr": "sum(rate(loki_distributor_bytes_received_total[5m]))", "legendFormat": "Loki bytes/s", "refId": "B"}
+      ],
+      "title": "Log Pipeline",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 41,
+  "tags": ["ultrakv", "pre5", "operational"],
+  "templating": {"list": []},
+  "time": {"from": "now-1h", "to": "now"},
+  "timezone": "browser",
+  "title": "UltraKV Operational Overview",
+  "uid": "ultrakv-operational",
+  "version": 1
+}

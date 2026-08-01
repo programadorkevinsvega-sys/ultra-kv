@@ -12,6 +12,9 @@ escritura.
 > motores, el SDK y el gateway, sigue pendiente. Consulte [Estado y
 > limitaciones](#estado-y-limitaciones) antes de evaluar un despliegue.
 
+**Resultados publicados:** [campaña completa de 8 millones de claves, GET y
+PUT, frente a Redis, Valkey y Dragonfly](BENCHMARK_RESULTS.md).
+
 ## Contenido
 
 - [Objetivos](#objetivos)
@@ -581,6 +584,10 @@ fase sin evidencia JSON verde para el alcance vigente.
 
 - [Estrategias, políticas y motores](doc/architecture/estrategias-politicas-motores.md)
 - [Baseline de motores independientes](doc/architecture/independent-engines-baseline.md)
+
+### Rendimiento
+
+- [Resultados completos: UltraKV HOT frente a Redis, Valkey y Dragonfly](BENCHMARK_RESULTS.md)
 
 ### Operación
 

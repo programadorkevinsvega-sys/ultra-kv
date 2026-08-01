@@ -1,0 +1,45 @@
+local.file_match "ultrakv" {
+  path_targets = [
+    {
+      "__path__"     = "/var/log/ultrakv/ultrakv.json*",
+      "job"          = "ultrakv",
+      "service_name" = "ultrakv",
+    },
+    {
+      "__path__"     = "/var/log/ultrakv/*.log",
+      "job"          = "ultrakv",
+      "service_name" = "ultrakv",
+    },
+  ]
+  sync_period = "5s"
+}
+
+loki.source.file "ultrakv" {
+  targets    = local.file_match.ultrakv.targets
+  forward_to = [loki.process.ultrakv.receiver]
+}
+
+loki.process "ultrakv" {
+  stage.json {
+    expressions = {
+      level        = "level",
+      service_name = "service_name",
+      trace_id     = "trace_id",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level        = "",
+      service_name = "",
+    }
+  }
+
+  forward_to = [loki.write.ultrakv.receiver]
+}
+
+loki.write "ultrakv" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -1,0 +1,75 @@
+name: quality
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-deny
+      - run: cargo fmt --check
+      - run: cargo check --workspace --all-targets
+      - run: cargo test --workspace
+      - run: cargo test --features loom-tests --lib shared::atomic::tests::concurrent_counter_and_max_are_monotonic_for_all_interleavings -- --exact
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo deny check advisories licenses bans sources
+      - run: scripts/verify_fase1.sh
+      - run: scripts/test_fase1_smoke.sh
+      - run: scripts/verify_fase2.sh
+      - run: scripts/test_fase2_smoke.sh
+      - run: scripts/verify_fase3.sh
+      - run: scripts/test_fase3_smoke.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fase1-verification
+          path: |
+            artifacts/verify/fase1/
+            artifacts/verify/fase2/
+            artifacts/verify/fase3/
+
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri,rust-src
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/test_miri.sh
+
+  fuzz-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-fuzz
+      - run: scripts/test_fuzz.sh build
+      - run: scripts/test_fase2_fuzz.sh build
+      - run: scripts/test_fase3_fuzz.sh build
+
+  mutation:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-mutants
+      - run: scripts/test_mutation.sh
+      - run: scripts/test_fase1_mutation.sh
+      - run: scripts/test_fase2_mutation.sh
+      - run: scripts/test_fase3_mutation.sh

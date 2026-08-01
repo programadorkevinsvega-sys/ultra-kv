@@ -1,0 +1,457 @@
+name: ultrakv-benchmark
+
+# Local benchmark dependencies. These instances are intentionally ephemeral,
+# unauthenticated, and reachable only from the host loopback interface.
+x-benchmark-service: &benchmark-service
+  restart: "no"
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 512
+  cpus: "${BENCH_CPU_LIMIT:-4.0}"
+  cpuset: "${BENCH_ENGINE_CPUSET:-}"
+  mem_limit: "${BENCH_MEMORY_LIMIT:-4g}"
+  stop_grace_period: 10s
+  networks:
+    - benchmark
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "2"
+
+x-observability-service: &observability-service
+  restart: unless-stopped
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  profiles:
+    - observability
+  networks:
+    - benchmark
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "2"
+
+services:
+  redis:
+    <<: *benchmark-service
+    image: redis:8.8.0
+    command:
+      - redis-server
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "6379"
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --protected-mode
+      - "no"
+      - --maxmemory
+      - "${BENCH_ENGINE_MAXMEMORY:-2gb}"
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - "127.0.0.1:${REDIS_BENCH_PORT:-6379}:6379"
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=${BENCH_TMPFS_SIZE:-2g}
+    healthcheck:
+      test: ["CMD", "redis-cli", "-h", "127.0.0.1", "-p", "6379", "PING"]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+      start_period: 5s
+
+  redis-aof:
+    <<: *benchmark-service
+    image: redis:8.8.0
+    user: "${BENCH_HOST_UID:?BENCH_HOST_UID must be set}:${BENCH_HOST_GID:?BENCH_HOST_GID must be set}"
+    profiles:
+      - persistence
+    command:
+      - redis-server
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "6379"
+      - --save
+      - ""
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - always
+      - --no-appendfsync-on-rewrite
+      - "no"
+      - --aof-use-rdb-preamble
+      - "no"
+      - --protected-mode
+      - "no"
+      - --maxmemory
+      - "${BENCH_ENGINE_MAXMEMORY:-2gb}"
+      - --maxmemory-policy
+      - noeviction
+      - --dir
+      - /data
+    ports:
+      - "127.0.0.1:${REDIS_AOF_BENCH_PORT:?REDIS_AOF_BENCH_PORT must be set}:6379"
+    volumes:
+      - type: bind
+        source: "${ULTRA_KV_BENCH_REDIS_AOF_DATA_DIR:?ULTRA_KV_BENCH_REDIS_AOF_DATA_DIR must be set}"
+        target: /data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "redis-cli -h 127.0.0.1 -p 6379 PING | grep -qx PONG && redis-cli --raw CONFIG GET appendonly | grep -qx yes && redis-cli --raw CONFIG GET appendfsync | grep -qx always",
+        ]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+      start_period: 5s
+
+  redis-rdb:
+    <<: *benchmark-service
+    image: redis:8.8.0
+    user: "${BENCH_HOST_UID:?BENCH_HOST_UID must be set}:${BENCH_HOST_GID:?BENCH_HOST_GID must be set}"
+    profiles:
+      - persistence
+    command:
+      - redis-server
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "6379"
+      - --save
+      - "${REDIS_RDB_SAVE_POLICY:-60 1}"
+      - --appendonly
+      - "no"
+      - --rdbcompression
+      - "yes"
+      - --rdbchecksum
+      - "yes"
+      - --stop-writes-on-bgsave-error
+      - "yes"
+      - --protected-mode
+      - "no"
+      - --maxmemory
+      - "${BENCH_ENGINE_MAXMEMORY:-2gb}"
+      - --maxmemory-policy
+      - noeviction
+      - --dir
+      - /data
+    ports:
+      - "127.0.0.1:${REDIS_RDB_BENCH_PORT:?REDIS_RDB_BENCH_PORT must be set}:6379"
+    volumes:
+      - type: bind
+        source: "${ULTRA_KV_BENCH_REDIS_RDB_DATA_DIR:?ULTRA_KV_BENCH_REDIS_RDB_DATA_DIR must be set}"
+        target: /data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "redis-cli -h 127.0.0.1 -p 6379 PING | grep -qx PONG && redis-cli --raw CONFIG GET appendonly | grep -qx no && test -n \"$(redis-cli --raw CONFIG GET save | tail -n 1)\"",
+        ]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+      start_period: 5s
+
+  valkey:
+    <<: *benchmark-service
+    image: valkey/valkey:9.1.1
+    user: valkey
+    command:
+      - valkey-server
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "6379"
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --protected-mode
+      - "no"
+      - --maxmemory
+      - "${BENCH_ENGINE_MAXMEMORY:-2gb}"
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - "127.0.0.1:${VALKEY_BENCH_PORT:-6381}:6379"
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=${BENCH_TMPFS_SIZE:-2g}
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-h", "127.0.0.1", "-p", "6379", "PING"]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+      start_period: 5s
+
+  dragonfly:
+    <<: *benchmark-service
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:v1.38.0
+    user: dfly
+    command:
+      - --bind=0.0.0.0
+      - --port=6379
+      - --maxmemory=${BENCH_ENGINE_MAXMEMORY:-2gb}
+      - --proactor_threads=${DRAGONFLY_PROACTOR_THREADS:-4}
+      - --logtostderr
+    ports:
+      - "127.0.0.1:${DRAGONFLY_BENCH_PORT:-6382}:6379"
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=${BENCH_TMPFS_SIZE:-2g}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    healthcheck:
+      test: ["CMD", "redis-cli", "-h", "127.0.0.1", "-p", "6379", "PING"]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+      start_period: 5s
+
+  tempo:
+    <<: *observability-service
+    image: grafana/tempo:3.0.2
+    command:
+      - "-target=all"
+      - "-config.file=/etc/tempo/tempo.yml"
+    ports:
+      - "127.0.0.1:3200:3200"
+    volumes:
+      - ./observability/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    healthcheck:
+      test: ["CMD", "/tempo", "--health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    cpus: "${OBS_TEMPO_CPU_LIMIT:-1.0}"
+    mem_limit: "${OBS_TEMPO_MEMORY_LIMIT:-1g}"
+
+  loki-init:
+    image: busybox:1.37.0
+    user: "0:0"
+    command:
+      - sh
+      - -ec
+      - chown -R 10001:10001 /var/loki && chmod 0750 /var/loki
+    restart: "no"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    profiles:
+      - observability
+    volumes:
+      - loki-data:/var/loki
+    networks:
+      - benchmark
+    mem_limit: 32m
+    cpus: 0.10
+
+  loki:
+    <<: *observability-service
+    image: grafana/loki:3.7.0
+    command:
+      - "-config.file=/etc/loki/loki.yml"
+    ports:
+      - "127.0.0.1:3100:3100"
+    volumes:
+      - ./observability/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/var/loki
+    depends_on:
+      loki-init:
+        condition: service_completed_successfully
+    cpus: "${OBS_LOKI_CPU_LIMIT:-1.0}"
+    mem_limit: "${OBS_LOKI_MEMORY_LIMIT:-1g}"
+
+  otel-collector:
+    <<: *observability-service
+    image: otel/opentelemetry-collector-contrib:0.156.0
+    command:
+      - "--config=/etc/otelcol-contrib/config.yml"
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8888:8888"
+      - "127.0.0.1:9464:9464"
+      - "127.0.0.1:13133:13133"
+    volumes:
+      - ./observability/otel-collector.yml:/etc/otelcol-contrib/config.yml:ro
+    depends_on:
+      tempo:
+        condition: service_healthy
+      loki:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/otelcol-contrib",
+          "validate",
+          "--config=/etc/otelcol-contrib/config.yml",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    cpus: "${OBS_OTEL_CPU_LIMIT:-1.0}"
+    mem_limit: "${OBS_OTEL_MEMORY_LIMIT:-768m}"
+
+  alertmanager:
+    <<: *observability-service
+    image: prom/alertmanager:v0.32.1
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    cpus: "${OBS_ALERTMANAGER_CPU_LIMIT:-0.5}"
+    mem_limit: "${OBS_ALERTMANAGER_MEMORY_LIMIT:-256m}"
+
+  blackbox:
+    <<: *observability-service
+    image: prom/blackbox-exporter:v0.28.0
+    command:
+      - "--config.file=/etc/blackbox_exporter/config.yml"
+    ports:
+      - "127.0.0.1:9115:9115"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./observability/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    cpus: "${OBS_BLACKBOX_CPU_LIMIT:-0.5}"
+    mem_limit: "${OBS_BLACKBOX_MEMORY_LIMIT:-128m}"
+
+  prometheus:
+    <<: *observability-service
+    image: prom/prometheus:v3.5.0
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    ports:
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      otel-collector:
+        condition: service_healthy
+      alertmanager:
+        condition: service_started
+      blackbox:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    cpus: "${OBS_PROMETHEUS_CPU_LIMIT:-1.0}"
+    mem_limit: "${OBS_PROMETHEUS_MEMORY_LIMIT:-1g}"
+
+  grafana-alloy:
+    <<: *observability-service
+    image: grafana/alloy:v1.17.1
+    command:
+      - "run"
+      - "/etc/alloy/config.alloy"
+      - "--storage.path=/var/lib/alloy/data"
+      - "--server.http.listen-addr=0.0.0.0:12345"
+      - "--disable-reporting"
+    ports:
+      - "127.0.0.1:12345:12345"
+    volumes:
+      - ./observability/alloy.alloy:/etc/alloy/config.alloy:ro
+      - ./observability/runtime-logs:/var/log/ultrakv:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      loki:
+        condition: service_started
+    cpus: "${OBS_ALLOY_CPU_LIMIT:-0.5}"
+    mem_limit: "${OBS_ALLOY_MEMORY_LIMIT:-512m}"
+
+  pyroscope:
+    <<: *observability-service
+    image: grafana/pyroscope:2.0.2
+    command:
+      - "server"
+    ports:
+      - "127.0.0.1:4040:4040"
+    volumes:
+      - pyroscope-data:/var/lib/pyroscope
+    cpus: "${OBS_PYROSCOPE_CPU_LIMIT:-1.0}"
+    mem_limit: "${OBS_PYROSCOPE_MEMORY_LIMIT:-1g}"
+
+  grafana:
+    <<: *observability-service
+    image: grafana/grafana:13.1.0
+    environment:
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_FEATURE_TOGGLES_ENABLE: "traceqlEditor"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      tempo:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+      pyroscope:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:3000/api/health | grep -Eq '\"database\"[[:space:]]*:[[:space:]]*\"ok\"'",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    cpus: "${OBS_GRAFANA_CPU_LIMIT:-1.0}"
+    mem_limit: "${OBS_GRAFANA_MEMORY_LIMIT:-1g}"
+
+networks:
+  benchmark:
+    driver: bridge
+
+volumes:
+  alertmanager-data:
+  alloy-data:
+  grafana-data:
+  loki-data:
+  prometheus-data:
+  pyroscope-data:
+  tempo-data:

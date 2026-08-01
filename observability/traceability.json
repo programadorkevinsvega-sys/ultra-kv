@@ -1,0 +1,261 @@
+{
+  "schema_version": 1,
+  "policy": "roadmap/testing_observabilidad_backend_gaps.md",
+  "scope": "pre5-recertification",
+  "certification_status": "pending",
+  "entries": [
+    {
+      "id": "PRE5-ARCH",
+      "phases": ["0"],
+      "requirements": [
+        "Dependency direction remains domain-centric",
+        "Public contracts and invariants are versioned and tested"
+      ],
+      "source_patterns": [
+        "^src/application/mod\\.rs$",
+        "^src/domain/",
+        "^src/infrastructure/mod\\.rs$",
+        "^src/shared/",
+        "^src/lib\\.rs$"
+      ],
+      "tests": [
+        "tests/fase0_architecture.rs",
+        "tests/fase0_contract_snapshot.rs",
+        "tests/fase0_property_integrity.rs",
+        "tests/ram_engine_contract.rs"
+      ],
+      "telemetry": [
+        "N/A: pure contracts and entities emit no runtime telemetry",
+        "Runtime implementations of these contracts are covered by PRE5-KV, PRE5-DISK and PRE5-WARM"
+      ],
+      "evidence": [
+        "artifacts/verify/fase0/latest.json",
+        "artifacts/verify/shared-nothing-engine/latest.json",
+        "artifacts/verify/pre5-recertification/latest.json"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": "PRE5-KV",
+      "phases": ["1", "3", "4"],
+      "requirements": [
+        "GET, SET, DELETE, TTL and policy transitions preserve class semantics",
+        "Admission, eviction and promotion remain bounded and race-safe"
+      ],
+      "source_patterns": [
+        "^src/application/use_cases/",
+        "^src/infrastructure/memory/"
+      ],
+      "tests": [
+        "tests/use_case_concurrency.rs",
+        "tests/ram_engine_contract.rs",
+        "tests/fase4b_kv_use_case.rs",
+        "tests/fase4c_key_serialization.rs",
+        "tests/fase4c_stateful.rs",
+        "tests/fase4c_transitions.rs"
+      ],
+      "telemetry": [
+        "kv operations RED by operation and result",
+        "cache hit/miss, admission, eviction, promotion, TTL and transition metrics",
+        "kv.* spans correlated with the ingress trace"
+      ],
+      "evidence": [
+        "artifacts/verify/fase3/latest.json",
+        "artifacts/verify/fase4/latest.json",
+        "artifacts/verify/shared-nothing-engine/latest.json",
+        "artifacts/verify/pre5-recertification/latest.json"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": "PRE5-TCP-SDK",
+      "phases": ["1"],
+      "requirements": [
+        "Persistent bounded TCP transport enforces framing, limits and timeouts",
+        "SDK and server preserve the native protocol contract"
+      ],
+      "source_patterns": [
+        "^src/interfaces/",
+        "^src/infrastructure/protocol/",
+        "^src/sdk/"
+      ],
+      "tests": [
+        "tests/tcp_integration.rs",
+        "tests/fase1_tcp_hardening.rs",
+        "tests/ram_engine_contract.rs",
+        "tests/main_binary.rs",
+        "tests/fase0_contract_snapshot.rs",
+        "tests/fase0_e2e.rs"
+      ],
+      "telemetry": [
+        "TCP RED by operation and result",
+        "connections, saturation, bytes, protocol failures and timeout metrics",
+        "tcp.connection and tcp.request spans without key/value attributes"
+      ],
+      "evidence": [
+        "artifacts/verify/fase1/latest.json",
+        "artifacts/verify/shared-nothing-engine/latest.json",
+        "artifacts/verify/pre5-recertification/latest.json"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": "PRE5-DISK",
+      "phases": ["2", "3", "4.1"],
+      "requirements": [
+        "Bitcask append, replay, rotation, compaction and recovery preserve data",
+        "Durable acknowledgements occur only after the required sync boundary",
+        "POSIX and io_uring handle partial I/O and bounded failure paths"
+      ],
+      "source_patterns": [
+        "^src/infrastructure/disk/"
+      ],
+      "tests": [
+        "tests/fase2_storage_hardening.rs",
+        "tests/fase4_1c_shutdown_recovery.rs",
+        "tests/fase4_1d_direct_io.rs",
+        "scripts/verify_pre5_miri.sh",
+        "scripts/verify_pre5_chaos.sh",
+        "scripts/verify_pre5_dr.sh"
+      ],
+      "telemetry": [
+        "WAL, segment, compaction, recovery and sync USE metrics",
+        "direct I/O submissions, completions, short writes, EAGAIN, CQE and pool metrics",
+        "storage spans nested under the originating KV operation"
+      ],
+      "evidence": [
+        "artifacts/verify/fase2/latest.json",
+        "artifacts/verify/fase4_1/latest.json",
+        "artifacts/verify/pre5-miri/latest.json",
+        "artifacts/verify/pre5-chaos/latest.json",
+        "artifacts/verify/pre5-dr/latest.json",
+        "artifacts/verify/pre5-recertification/latest.json"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": "PRE5-WARM-OBS",
+      "phases": ["4", "4.1"],
+      "requirements": [
+        "WARM admission, ordering, batching, retry, drain and recovery are bounded",
+        "Policy and pipeline telemetry has bounded cardinality and tested alerts"
+      ],
+      "source_patterns": [
+        "^src/application/warm_pipeline\\.rs$",
+        "^src/application/observability\\.rs$"
+      ],
+      "tests": [
+        "tests/fase4_1a_warm_contract.rs",
+        "tests/fase4_1b_warm_pipeline.rs",
+        "tests/fase4_1c_shutdown_recovery.rs",
+        "tests/fase4d_observability.rs",
+        "scripts/verify_pre5_alerts.sh",
+        "scripts/verify_pre5_chaos.sh"
+      ],
+      "telemetry": [
+        "WARM queue depth, lag, batches, retries, rejection, persistence and health",
+        "policy class and 4x4 transition metrics",
+        "versioned alerts and runbooks"
+      ],
+      "evidence": [
+        "artifacts/verify/fase4d-testing/latest.json",
+        "artifacts/verify/fase4_1_testing/latest.json",
+        "artifacts/verify/pre5-alerts/latest.json",
+        "artifacts/verify/pre5-chaos/latest.json",
+        "artifacts/verify/pre5-recertification/latest.json"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": "PRE5-RUNTIME",
+      "phases": ["0", "1", "2", "3", "4", "4.1"],
+      "requirements": [
+        "Runtime configuration is explicit, validated and secret-safe",
+        "Startup, background tasks and shutdown expose failure and lifecycle signals"
+      ],
+      "source_patterns": [
+        "^src/bootstrap/",
+        "^src/main\\.rs$"
+      ],
+      "tests": [
+        "tests/fase0_bootstrap.rs",
+        "tests/fase0_observability.rs",
+        "tests/fase1_tcp_hardening.rs",
+        "tests/main_binary.rs",
+        "scripts/verify_pre5_alerts.sh",
+        "scripts/verify_pre5_security.sh",
+        "scripts/test_pre5_observability_e2e.sh"
+      ],
+      "telemetry": [
+        "OpenTelemetry resource, exporter health and shutdown flush metrics",
+        "structured OTLP logs and traces",
+        "Prometheus, Tempo, Loki and Grafana provisioning"
+      ],
+      "evidence": [
+        "artifacts/verify/pre5-observability/latest.json",
+        "artifacts/verify/pre5-alerts/latest.json",
+        "artifacts/verify/pre5-security/latest.json",
+        "artifacts/verify/pre5-recertification/latest.json"
+      ],
+      "status": "pending"
+    },
+    {
+      "id": "PRE5-BENCHMARK",
+      "phases": ["2", "3", "4.1"],
+      "requirements": [
+        "Benchmarks report reproducible throughput, tail latency and resources",
+        "External engines and UltraKV use explicit comparable methodology",
+        "Manual benchmark and UltraKV settings are loaded from the required repository .env without duplicated static runner defaults"
+      ],
+      "source_patterns": [
+        "^src/benchmark_framework/",
+        "^src/bin/"
+      ],
+      "tests": [
+        "tests/allocation_hot_path.rs",
+        "benches/engine_bench.rs",
+        "benches/warm_io_backend_bench.rs"
+      ],
+      "telemetry": [
+        "benchmark artifacts include hardware, versions, payload, dataset and concurrency",
+        "process CPU, RSS, disk I/O, ops/s and p50/p90/p99/p99.9/p99.99"
+      ],
+      "evidence": [
+        "reports/",
+        "artifacts/verify/pre5-recertification/latest.json"
+      ],
+      "status": "pending"
+    }
+  ],
+  "guide_controls": [
+    {"id": "1.1", "name": "unit", "status": "fail", "reason": "The previous 100% canonical report predates the official shared-nothing runtime integration; focused tests are green but a new full coverage report is required", "evidence": ["scripts/test_coverage.sh", "scripts/verify_shared_nothing_engine.sh", "artifacts/verify/pre5-coverage/20260729T062627Z.json", "artifacts/verify/shared-nothing-engine/latest.json"]},
+    {"id": "1.2", "name": "integration", "status": "fail", "reason": "OTEL config and focused integration are green; external-stack end-to-end evidence is pending", "evidence": ["artifacts/verify/pre5-observability/latest.json"]},
+    {"id": "1.3", "name": "property", "status": "pass", "reason": "Applicable KV, protocol and storage properties exist in the current single-node scope", "evidence": ["tests/fase0_property_integrity.rs", "tests/fase4c_stateful.rs"]},
+    {"id": "1.4", "name": "idempotency-replay", "status": "pass", "reason": "Bitcask and WARM replay are covered in the current scope", "evidence": ["tests/fase2_storage_hardening.rs", "tests/fase4_1c_shutdown_recovery.rs"]},
+    {"id": "1.5", "name": "snapshot", "status": "pass", "reason": "The versioned native contract has deterministic snapshots", "evidence": ["tests/fase0_contract_snapshot.rs"]},
+    {"id": "1.6", "name": "loom", "status": "pass", "reason": "Applicable local atomic and WARM interleavings are modeled", "evidence": ["src/shared/atomic.rs", "src/application/warm_pipeline.rs"]},
+    {"id": "1.7", "name": "mutation", "status": "fail", "reason": "Current Fase 4.D evidence has 57 surviving mutants", "evidence": ["artifacts/verify/fase4d-testing/latest.json"]},
+    {"id": "1.8", "name": "fuzz", "status": "pass", "reason": "Applicable current parsers, policy transitions and storage paths have fuzz targets", "evidence": ["fuzz/fuzz_targets"]},
+    {"id": "1.9", "name": "miri", "status": "pass", "reason": "All current unsafe/direct-I/O, protocol, cache and fixed-histogram memory contracts pass Miri", "evidence": ["artifacts/verify/pre5-miri/latest.json"]},
+    {"id": "1.10", "name": "contract", "status": "pass", "reason": "The native protocol contract is tested; external protocols do not yet exist", "evidence": ["tests/fase0_contract_snapshot.rs", "tests/tcp_integration.rs"]},
+    {"id": "1.11", "name": "load-stress-soak", "status": "fail", "reason": "Long greater-than-RAM soak evidence on the configured NVMe is pending", "evidence": ["scripts/test_load_profiles.sh"]},
+    {"id": "1.12", "name": "chaos", "status": "pass", "reason": "All applicable single-node I/O, crash, saturation, recovery and persistence faults pass; distributed network chaos is future scope", "evidence": ["artifacts/verify/pre5-chaos/latest.json"]},
+    {"id": "1.13", "name": "data-integrity", "status": "pass", "reason": "Single-node CRC, replay, compaction and recovery are covered", "evidence": ["tests/fase2_storage_hardening.rs", "tests/fase4_1c_shutdown_recovery.rs"]},
+    {"id": "1.14", "name": "security", "status": "fail", "reason": "Secrets, unsafe policy, SAST and dependency policy pass; cargo-audit, cargo-geiger and gitleaks full evidence is pending", "evidence": ["artifacts/verify/pre5-security/latest.json"]},
+    {"id": "1.15", "name": "dr-restore", "status": "pass", "reason": "The local durable-store drill proves checksum-exact restore, fail-closed corruption, RPO 0 and RTO below 30 seconds", "evidence": ["artifacts/verify/pre5-dr/latest.json", "doc/operations/pre5-dr-restore-runbook.md"]},
+    {"id": "1.16", "name": "post-deploy-smoke", "status": "na", "reason": "No deployment artifact exists before Fase 8", "evidence": ["roadmap/testing_observabilidad_backend_gaps.md"]},
+    {"id": "1.17", "name": "e2e", "status": "fail", "reason": "The external-stack smoke is automated but has not passed against the current manually managed stack", "evidence": ["scripts/test_pre5_observability_e2e.sh"]},
+    {"id": "2.1", "name": "otel-stack", "status": "fail", "reason": "Stack, exporters and config gate are implemented; end-to-end export evidence is pending", "evidence": ["artifacts/verify/pre5-observability/latest.json"]},
+    {"id": "2.2", "name": "slo-error-budget", "status": "pass", "reason": "Formal SLOs and multi-window burn-rate alerts pass deterministic trigger and recovery tests", "evidence": ["observability/slo/ultrakv.yml", "artifacts/verify/pre5-alerts/latest.json"]},
+    {"id": "2.3", "name": "continuous-profiling", "status": "fail", "reason": "In-process Pyroscope profiling is implemented; continuous profile and overhead evidence are pending", "evidence": ["src/bootstrap/telemetry.rs"]},
+    {"id": "2.4", "name": "exemplars", "status": "fail", "reason": "Spanmetrics exemplars are configured with bounded cardinality; Prometheus-to-Tempo evidence is pending", "evidence": ["observability/otel-collector.yml"]},
+    {"id": "2.5", "name": "queue-observability", "status": "fail", "reason": "WARM OTLP metrics and alerts are implemented; end-to-end series and overhead evidence are pending", "evidence": ["tests/fase4d_observability.rs", "artifacts/verify/pre5-alerts/latest.json"]},
+    {"id": "2.6", "name": "database-observability", "status": "fail", "reason": "Bitcask, WAL and direct-I/O OTLP metrics are implemented; end-to-end validation is pending", "evidence": ["tests/fase4d_observability.rs"]},
+    {"id": "2.7", "name": "cardinality-cost", "status": "fail", "reason": "The 500-series budget and its alert are tested; real volume, drops and overhead evidence are pending", "evidence": ["artifacts/verify/pre5-alerts/latest.json"]},
+    {"id": "2.8", "name": "synthetic-monitoring", "status": "fail", "reason": "Blackbox and transactional PING/SET/GET/SET_POLICY/STATS/DELETE are implemented; stack execution and periodic operation are pending", "evidence": ["observability/blackbox.yml", "src/bin/telemetry_smoke.rs", "artifacts/verify/pre5-alerts/latest.json"]},
+    {"id": "2.9", "name": "business-dashboards", "status": "na", "reason": "No users, plans or billing domain exists", "evidence": ["roadmap/testing_observabilidad_backend_gaps.md"]},
+    {"id": "2.10", "name": "finops", "status": "na", "reason": "No cloud product or tenant cost model exists", "evidence": ["roadmap/testing_observabilidad_backend_gaps.md"]},
+    {"id": "2.11", "name": "on-call", "status": "na", "reason": "No deployed production service or on-call organization exists", "evidence": ["roadmap/testing_observabilidad_backend_gaps.md"]},
+    {"id": "2.12", "name": "alert-runbooks", "status": "pass", "reason": "All 14 current alerts have versioned runbooks and pass trigger plus recovery tests", "evidence": ["artifacts/verify/pre5-alerts/latest.json", "doc/operations/pre5-observability-runbook.md"]}
+  ]
+}

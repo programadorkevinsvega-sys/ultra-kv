@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc eca8696b189cf1192aa7d17cb2cb82a59de75fe1600df6c45e1935c6565794d9 # shrinks to operations = [Set { value: 0, class: Hot, expiring: true }, SetPolicy(Warm), Sweep]

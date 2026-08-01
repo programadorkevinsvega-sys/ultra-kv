@@ -1,0 +1,47 @@
+schema_version: 1
+scope: ultra-kv-single-node-fase4
+evaluation:
+  implementation: EngineObservabilitySnapshot::evaluate_alerts
+  exporter: fase6
+cardinality:
+  storage_class_series: 4
+  transition_series: 16
+  forbidden_labels:
+    - key
+    - value
+    - request_id
+    - sequence
+runbook: doc/operations/fase4-observability-runbook.md
+thresholds:
+  ack_p99_ns:
+    hot: 1000
+    warm: 100000
+    cold: 1000000
+    persistent: 5000000
+  transition_p99_ns: 5000000
+  warm_queue_saturation_basis_points: 9000
+  warm_queue_lag_p99_ns: 50000000
+  wal_sync_p99_ns: 5000000
+alerts:
+  - id: UltraKvPolicyAckP99Exceeded
+    severity: warning
+  - id: UltraKvPolicyTransitionP99Exceeded
+    severity: warning
+  - id: UltraKvWarmQueueSaturated
+    severity: warning
+  - id: UltraKvWarmQueueLagP99Exceeded
+    severity: warning
+  - id: UltraKvWarmPipelineDegraded
+    severity: critical
+  - id: UltraKvWarmRetriesObserved
+    severity: warning
+  - id: UltraKvWalSyncP99Exceeded
+    severity: warning
+  - id: UltraKvWalSyncFailures
+    severity: critical
+  - id: UltraKvDirectIoCqeErrors
+    severity: critical
+  - id: UltraKvDirectIoCancellations
+    severity: critical
+  - id: UltraKvDirectIoFallbackActive
+    severity: warning

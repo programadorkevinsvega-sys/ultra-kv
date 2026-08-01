@@ -1,0 +1,14 @@
+title = "UltraKV source secret scanning"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore local runtime output that is never committed"
+paths = [
+  '''(^|/)\.env$''',
+  '''(^|/)(target|data|reports|artifacts|mutants\.out|mutants\.out\.old)(/|$)''',
+  '''(^|/)observability/runtime-logs(/|$)''',
+  '''(^|/)fuzz/(artifacts|corpus|target)(/|$)''',
+  '''(^|/)(coverage|coverage-html)(/|$)''',
+]

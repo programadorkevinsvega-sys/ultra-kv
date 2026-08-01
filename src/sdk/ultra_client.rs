@@ -1,0 +1,769 @@
+use std::env;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+use tokio::time::timeout;
+use tracing::error;
+
+use crate::interfaces::dto::messages::DetailedEngineStats;
+use crate::sdk::client::EngineStatsResponse;
+use crate::sdk::engine_client::EngineKvClient;
+use crate::sdk::sharded_engine_client::ShardedEngineKvClient;
+use crate::shared::engine_target::EngineTarget;
+use crate::shared::environment::load_dotenv;
+use crate::shared::error::{KvError, KvResult};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdkRoutingMode {
+    Direct,
+    Unified,
+}
+
+impl SdkRoutingMode {
+    pub fn parse(value: &str) -> KvResult<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "direct" => Ok(Self::Direct),
+            "unified" => Ok(Self::Unified),
+            _ => Err(KvError::InvalidConfig(
+                "ULTRA_KV_SDK_ROUTING_MODE must be direct or unified",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UltraKvClientConfig {
+    pub routing_mode: SdkRoutingMode,
+    pub hot_endpoint: String,
+    pub shared_nothing_endpoints: Vec<String>,
+    pub warm_endpoint: String,
+    pub cold_endpoint: String,
+    pub persistent_endpoint: String,
+    pub unified_endpoint: String,
+    pub pool_size_per_target: usize,
+    pub pool_acquire_timeout: Duration,
+}
+
+impl UltraKvClientConfig {
+    pub fn from_env() -> KvResult<Self> {
+        load_dotenv()?;
+        let config = Self {
+            routing_mode: SdkRoutingMode::parse(&required_env("ULTRA_KV_SDK_ROUTING_MODE")?)?,
+            hot_endpoint: required_env("ULTRA_KV_HOT_ENDPOINT")?,
+            shared_nothing_endpoints: parse_endpoints(&required_env(
+                "ULTRA_KV_SHARED_NOTHING_ENDPOINTS",
+            )?)?,
+            warm_endpoint: required_env("ULTRA_KV_WARM_ENDPOINT")?,
+            cold_endpoint: required_env("ULTRA_KV_COLD_ENDPOINT")?,
+            persistent_endpoint: required_env("ULTRA_KV_PERSISTENT_ENDPOINT")?,
+            unified_endpoint: required_env("ULTRA_KV_UNIFIED_ENDPOINT")?,
+            pool_size_per_target: required_env_parse(
+                "ULTRA_KV_SDK_POOL_SIZE_PER_TARGET",
+                "ULTRA_KV_SDK_POOL_SIZE_PER_TARGET must be usize",
+            )?,
+            pool_acquire_timeout: Duration::from_millis(required_env_parse(
+                "ULTRA_KV_SDK_POOL_ACQUIRE_TIMEOUT_MS",
+                "ULTRA_KV_SDK_POOL_ACQUIRE_TIMEOUT_MS must be u64",
+            )?),
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> KvResult<()> {
+        for endpoint in [
+            self.hot_endpoint.as_str(),
+            self.warm_endpoint.as_str(),
+            self.cold_endpoint.as_str(),
+            self.persistent_endpoint.as_str(),
+            self.unified_endpoint.as_str(),
+        ] {
+            endpoint
+                .parse::<std::net::SocketAddr>()
+                .map_err(|_| KvError::InvalidConfig("SDK endpoint must be a socket address"))?;
+        }
+        if self.shared_nothing_endpoints.is_empty() {
+            return Err(KvError::InvalidConfig(
+                "Shared-Nothing requires at least one endpoint",
+            ));
+        }
+        for endpoint in &self.shared_nothing_endpoints {
+            endpoint.parse::<std::net::SocketAddr>().map_err(|_| {
+                KvError::InvalidConfig("Shared-Nothing endpoint must be a socket address")
+            })?;
+        }
+        if self.pool_size_per_target == 0 || self.pool_acquire_timeout.is_zero() {
+            return Err(KvError::InvalidConfig(
+                "SDK pool size and acquire timeout must be greater than zero",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+enum EngineClientRoute {
+    Single {
+        endpoint: String,
+        target: EngineTarget,
+    },
+    Sharded {
+        endpoints: Vec<String>,
+        target: EngineTarget,
+    },
+}
+
+impl EngineClientRoute {
+    fn target(&self) -> EngineTarget {
+        match self {
+            Self::Single { target, .. } | Self::Sharded { target, .. } => *target,
+        }
+    }
+
+    async fn connect(&self) -> KvResult<EngineClient> {
+        match self {
+            Self::Single { endpoint, target } => {
+                EngineClient::connect_single(endpoint, *target).await
+            }
+            Self::Sharded { endpoints, target } => {
+                EngineClient::connect_sharded(endpoints, *target).await
+            }
+        }
+    }
+}
+
+struct EnginePoolSlot {
+    route: EngineClientRoute,
+    client: Option<EngineClient>,
+}
+
+impl EnginePoolSlot {
+    async fn connect(route: EngineClientRoute) -> KvResult<Self> {
+        let client = route.connect().await?;
+        Ok(Self {
+            route,
+            client: Some(client),
+        })
+    }
+
+    async fn client(&mut self) -> KvResult<&mut EngineClient> {
+        if self.client.is_none() {
+            self.client = Some(self.route.connect().await?);
+        }
+        self.client.as_mut().ok_or(KvError::ClientPoolInvariant {
+            target: self.route.target().as_str(),
+        })
+    }
+
+    fn observe_result<T>(&mut self, result: &KvResult<T>) {
+        if result.as_ref().is_err_and(connection_is_broken) {
+            self.client = None;
+        }
+    }
+}
+
+struct EnginePoolInner {
+    target: EngineTarget,
+    slots: Vec<AsyncMutex<EnginePoolSlot>>,
+    available: StdMutex<Vec<usize>>,
+    permits: Arc<Semaphore>,
+    acquire_timeout: Duration,
+}
+
+#[derive(Clone)]
+pub struct EngineClientPool {
+    inner: Arc<EnginePoolInner>,
+}
+
+struct EnginePoolLease {
+    inner: Arc<EnginePoolInner>,
+    slot_index: usize,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for EnginePoolLease {
+    fn drop(&mut self) {
+        let mut available = match self.inner.available.lock() {
+            Ok(available) => available,
+            Err(poisoned) => {
+                error!(
+                    target = self.inner.target.as_str(),
+                    "SDK available-slot mutex was poisoned; recovering ownership"
+                );
+                poisoned.into_inner()
+            }
+        };
+        available.push(self.slot_index);
+        drop(self.permit.take());
+    }
+}
+
+impl EngineClientPool {
+    pub async fn connect_single(
+        endpoint: &str,
+        target: EngineTarget,
+        size: usize,
+        acquire_timeout: Duration,
+    ) -> KvResult<Self> {
+        Self::connect(
+            EngineClientRoute::Single {
+                endpoint: endpoint.to_string(),
+                target,
+            },
+            size,
+            acquire_timeout,
+        )
+        .await
+    }
+
+    pub async fn connect_sharded(
+        endpoints: &[String],
+        target: EngineTarget,
+        size: usize,
+        acquire_timeout: Duration,
+    ) -> KvResult<Self> {
+        Self::connect(
+            EngineClientRoute::Sharded {
+                endpoints: endpoints.to_vec(),
+                target,
+            },
+            size,
+            acquire_timeout,
+        )
+        .await
+    }
+
+    async fn connect(
+        route: EngineClientRoute,
+        size: usize,
+        acquire_timeout: Duration,
+    ) -> KvResult<Self> {
+        if size == 0 || acquire_timeout.is_zero() {
+            return Err(KvError::InvalidConfig(
+                "SDK pool size and acquire timeout must be greater than zero",
+            ));
+        }
+        let target = route.target();
+        let mut slots = Vec::with_capacity(size);
+        for slot_index in 0..size {
+            debug_assert!(slot_index < size);
+            slots.push(AsyncMutex::new(
+                EnginePoolSlot::connect(route.clone()).await?,
+            ));
+        }
+        Ok(Self {
+            inner: Arc::new(EnginePoolInner {
+                target,
+                slots,
+                available: StdMutex::new((0..size).rev().collect()),
+                permits: Arc::new(Semaphore::new(size)),
+                acquire_timeout,
+            }),
+        })
+    }
+
+    pub fn target(&self) -> EngineTarget {
+        self.inner.target
+    }
+
+    pub fn size(&self) -> usize {
+        self.inner.slots.len()
+    }
+
+    async fn acquire(&self) -> KvResult<EnginePoolLease> {
+        let permit = timeout(
+            self.inner.acquire_timeout,
+            Arc::clone(&self.inner.permits).acquire_owned(),
+        )
+        .await
+        .map_err(|_| KvError::ClientPoolSaturated {
+            target: self.inner.target.as_str(),
+            timeout_ms: self.inner.acquire_timeout.as_millis() as u64,
+        })?
+        .map_err(|_| KvError::Closed)?;
+        let slot_index = match self.inner.available.lock() {
+            Ok(mut available) => available.pop(),
+            Err(poisoned) => {
+                error!(
+                    target = self.inner.target.as_str(),
+                    "SDK available-slot mutex was poisoned; recovering ownership"
+                );
+                poisoned.into_inner().pop()
+            }
+        };
+        match slot_index {
+            Some(slot_index) => Ok(EnginePoolLease {
+                inner: Arc::clone(&self.inner),
+                slot_index,
+                permit: Some(permit),
+            }),
+            None => {
+                drop(permit);
+                Err(KvError::ClientPoolInvariant {
+                    target: self.inner.target.as_str(),
+                })
+            }
+        }
+    }
+
+    fn slot<'lease>(
+        &'lease self,
+        lease: &EnginePoolLease,
+    ) -> KvResult<&'lease AsyncMutex<EnginePoolSlot>> {
+        self.inner
+            .slots
+            .get(lease.slot_index)
+            .ok_or(KvError::ClientPoolInvariant {
+                target: self.inner.target.as_str(),
+            })
+    }
+
+    pub async fn ping(&self) -> KvResult<()> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.ping().await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+
+    pub async fn set(&self, key: Bytes, value: Bytes, ttl_ms: Option<u64>) -> KvResult<()> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.set(key, value, ttl_ms).await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+
+    pub async fn get(&self, key: Bytes) -> KvResult<Option<Bytes>> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.get(key).await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+
+    pub async fn del(&self, key: Bytes) -> KvResult<bool> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.del(key).await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+
+    pub async fn exists(&self, key: Bytes) -> KvResult<bool> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.exists(key).await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+
+    pub async fn stats(&self) -> KvResult<EngineStatsResponse> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.stats().await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+
+    pub async fn detailed_stats(&self) -> KvResult<DetailedEngineStats> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.detailed_stats().await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+}
+
+pub enum EngineClient {
+    Single(Box<EngineKvClient>),
+    Sharded(ShardedEngineKvClient),
+}
+
+impl EngineClient {
+    pub async fn connect_single(addr: &str, target: EngineTarget) -> KvResult<Self> {
+        EngineKvClient::connect(addr, target)
+            .await
+            .map(Box::new)
+            .map(Self::Single)
+    }
+
+    pub async fn connect_sharded(endpoints: &[String], target: EngineTarget) -> KvResult<Self> {
+        ShardedEngineKvClient::connect(endpoints, target)
+            .await
+            .map(Self::Sharded)
+    }
+
+    pub fn target(&self) -> EngineTarget {
+        match self {
+            Self::Single(client) => client.target(),
+            Self::Sharded(client) => client.target(),
+        }
+    }
+
+    pub async fn ping(&mut self) -> KvResult<()> {
+        match self {
+            Self::Single(client) => client.ping().await,
+            Self::Sharded(client) => client.ping().await,
+        }
+    }
+
+    pub async fn set(&mut self, key: Bytes, value: Bytes, ttl_ms: Option<u64>) -> KvResult<()> {
+        match self {
+            Self::Single(client) => client.set(key, value, ttl_ms).await,
+            Self::Sharded(client) => client.set(key, value, ttl_ms).await,
+        }
+    }
+
+    pub async fn get(&mut self, key: Bytes) -> KvResult<Option<Bytes>> {
+        match self {
+            Self::Single(client) => client.get(key).await,
+            Self::Sharded(client) => client.get(key).await,
+        }
+    }
+
+    pub async fn del(&mut self, key: Bytes) -> KvResult<bool> {
+        match self {
+            Self::Single(client) => client.del(key).await,
+            Self::Sharded(client) => client.del(key).await,
+        }
+    }
+
+    pub async fn exists(&mut self, key: Bytes) -> KvResult<bool> {
+        match self {
+            Self::Single(client) => client.exists(key).await,
+            Self::Sharded(client) => client.exists(key).await,
+        }
+    }
+
+    pub async fn stats(&mut self) -> KvResult<EngineStatsResponse> {
+        match self {
+            Self::Single(client) => client.stats().await,
+            Self::Sharded(client) => client.stats().await,
+        }
+    }
+
+    pub async fn detailed_stats(&mut self) -> KvResult<DetailedEngineStats> {
+        match self {
+            Self::Single(client) => client.detailed_stats().await,
+            Self::Sharded(client) => client.detailed_stats().await,
+        }
+    }
+}
+
+pub struct UltraKvClient {
+    pub hot: EngineClientPool,
+    pub shared_nothing: EngineClientPool,
+    pub warm: EngineClientPool,
+    pub cold: EngineClientPool,
+    pub persistent: EngineClientPool,
+}
+
+impl UltraKvClient {
+    pub async fn connect_from_env() -> KvResult<Self> {
+        Self::connect(UltraKvClientConfig::from_env()?).await
+    }
+
+    pub async fn connect(config: UltraKvClientConfig) -> KvResult<Self> {
+        config.validate()?;
+        match config.routing_mode {
+            SdkRoutingMode::Direct => Self::connect_direct(config).await,
+            SdkRoutingMode::Unified => Self::connect_unified(config).await,
+        }
+    }
+
+    async fn connect_direct(config: UltraKvClientConfig) -> KvResult<Self> {
+        let size = config.pool_size_per_target;
+        let acquire_timeout = config.pool_acquire_timeout;
+        let hot = EngineClientPool::connect_single(
+            &config.hot_endpoint,
+            EngineTarget::Hot,
+            size,
+            acquire_timeout,
+        );
+        let shared = EngineClientPool::connect_sharded(
+            &config.shared_nothing_endpoints,
+            EngineTarget::SharedNothing,
+            size,
+            acquire_timeout,
+        );
+        let warm = EngineClientPool::connect_single(
+            &config.warm_endpoint,
+            EngineTarget::Warm,
+            size,
+            acquire_timeout,
+        );
+        let cold = EngineClientPool::connect_single(
+            &config.cold_endpoint,
+            EngineTarget::Cold,
+            size,
+            acquire_timeout,
+        );
+        let persistent = EngineClientPool::connect_single(
+            &config.persistent_endpoint,
+            EngineTarget::Persistent,
+            size,
+            acquire_timeout,
+        );
+        let (hot, shared_nothing, warm, cold, persistent) =
+            tokio::try_join!(hot, shared, warm, cold, persistent)?;
+        Ok(Self {
+            hot,
+            shared_nothing,
+            warm,
+            cold,
+            persistent,
+        })
+    }
+
+    async fn connect_unified(config: UltraKvClientConfig) -> KvResult<Self> {
+        let size = config.pool_size_per_target;
+        let acquire_timeout = config.pool_acquire_timeout;
+        let hot = EngineClientPool::connect_single(
+            &config.unified_endpoint,
+            EngineTarget::Hot,
+            size,
+            acquire_timeout,
+        );
+        let shared = EngineClientPool::connect_single(
+            &config.unified_endpoint,
+            EngineTarget::SharedNothing,
+            size,
+            acquire_timeout,
+        );
+        let warm = EngineClientPool::connect_single(
+            &config.unified_endpoint,
+            EngineTarget::Warm,
+            size,
+            acquire_timeout,
+        );
+        let cold = EngineClientPool::connect_single(
+            &config.unified_endpoint,
+            EngineTarget::Cold,
+            size,
+            acquire_timeout,
+        );
+        let persistent = EngineClientPool::connect_single(
+            &config.unified_endpoint,
+            EngineTarget::Persistent,
+            size,
+            acquire_timeout,
+        );
+        let (hot, shared_nothing, warm, cold, persistent) =
+            tokio::try_join!(hot, shared, warm, cold, persistent)?;
+        Ok(Self {
+            hot,
+            shared_nothing,
+            warm,
+            cold,
+            persistent,
+        })
+    }
+}
+
+fn required_env(name: &'static str) -> KvResult<String> {
+    env::var(name).map_err(|_| KvError::Message(format!("{name} is required")))
+}
+
+fn required_env_parse<T>(name: &'static str, message: &'static str) -> KvResult<T>
+where
+    T: std::str::FromStr,
+{
+    required_env(name)?
+        .parse::<T>()
+        .map_err(|_| KvError::InvalidConfig(message))
+}
+
+fn connection_is_broken(error: &KvError) -> bool {
+    !matches!(
+        error,
+        KvError::RemoteEngine { .. }
+            | KvError::InvalidRequest(_)
+            | KvError::ClientPoolSaturated { .. }
+    )
+}
+
+fn parse_endpoints(value: &str) -> KvResult<Vec<String>> {
+    let endpoints = value
+        .split(',')
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if endpoints.is_empty() {
+        return Err(KvError::InvalidConfig(
+            "Shared-Nothing endpoint list must not be empty",
+        ));
+    }
+    let mut unique = std::collections::HashSet::with_capacity(endpoints.len());
+    if endpoints
+        .iter()
+        .any(|endpoint| !unique.insert(endpoint.as_str()))
+    {
+        return Err(KvError::InvalidConfig(
+            "Shared-Nothing endpoints must be unique",
+        ));
+    }
+    Ok(endpoints)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::time::Duration;
+
+    use bytes::BytesMut;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_util::codec::{Framed, LengthDelimitedCodec};
+
+    use super::{EngineClientPool, SdkRoutingMode, UltraKvClientConfig, parse_endpoints};
+    use crate::infrastructure::protocol::{
+        MAX_PROTOCOL_FRAME_BYTES, decode, decode_v2_envelope, encode_into, encode_v2_envelope,
+    };
+    use crate::interfaces::dto::engine_messages::{EngineRequest, EngineResponse};
+    use crate::shared::engine_target::EngineTarget;
+    use crate::shared::error::KvError;
+
+    async fn receive_ping(framed: &mut Framed<TcpStream, LengthDelimitedCodec>) -> io::Result<u64> {
+        let frame = framed
+            .next()
+            .await
+            .ok_or_else(|| io::Error::other("SDK test backend connection closed"))??;
+        let envelope = decode_v2_envelope(frame.as_ref()).map_err(io::Error::other)?;
+        let request = decode::<EngineRequest>(envelope.payload).map_err(io::Error::other)?;
+        if envelope.target != EngineTarget::Hot || request != EngineRequest::Ping {
+            return Err(io::Error::other(
+                "SDK test backend received wrong target or request",
+            ));
+        }
+        Ok(envelope.request_id)
+    }
+
+    async fn send_pong(
+        framed: &mut Framed<TcpStream, LengthDelimitedCodec>,
+        request_id: u64,
+    ) -> io::Result<()> {
+        let mut payload = BytesMut::new();
+        let mut frame = BytesMut::new();
+        encode_into(&EngineResponse::Pong, &mut payload).map_err(io::Error::other)?;
+        encode_v2_envelope(
+            EngineTarget::Hot,
+            request_id,
+            0,
+            payload.as_ref(),
+            &mut frame,
+        )
+        .map_err(io::Error::other)?;
+        framed.send(frame.freeze()).await
+    }
+
+    fn framed(stream: TcpStream) -> Framed<TcpStream, LengthDelimitedCodec> {
+        Framed::new(
+            stream,
+            LengthDelimitedCodec::builder()
+                .max_frame_length(MAX_PROTOCOL_FRAME_BYTES)
+                .new_codec(),
+        )
+    }
+
+    #[tokio::test]
+    async fn sdk_pool_saturation_is_typed_and_released_capacity_is_reusable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = listener.local_addr()?.to_string();
+        let backend = tokio::spawn(async move {
+            let (stream, peer) = listener.accept().await?;
+            let mut connection = framed(stream);
+            let request_id = receive_ping(&mut connection).await?;
+            send_pong(&mut connection, request_id)
+                .await
+                .map_err(|error| {
+                    io::Error::other(format!("SDK saturation backend {peer} failed: {error}"))
+                })
+        });
+        let pool = EngineClientPool::connect_single(
+            &endpoint,
+            EngineTarget::Hot,
+            1,
+            Duration::from_millis(10),
+        )
+        .await?;
+        let held_lease = pool.acquire().await?;
+        assert!(matches!(
+            pool.ping().await,
+            Err(KvError::ClientPoolSaturated {
+                target: "hot",
+                timeout_ms: 10
+            })
+        ));
+        drop(held_lease);
+        pool.ping().await?;
+        backend.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sdk_pool_reconnects_the_failed_slot_to_the_same_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = listener.local_addr()?.to_string();
+        let backend = tokio::spawn(async move {
+            let (first_stream, _) = listener.accept().await?;
+            let mut first = framed(first_stream);
+            receive_ping(&mut first).await?;
+            drop(first);
+
+            let (second_stream, _) = listener.accept().await?;
+            let mut second = framed(second_stream);
+            let request_id = receive_ping(&mut second).await?;
+            send_pong(&mut second, request_id).await
+        });
+        let pool = EngineClientPool::connect_single(
+            &endpoint,
+            EngineTarget::Hot,
+            1,
+            Duration::from_millis(50),
+        )
+        .await?;
+        assert!(pool.ping().await.is_err());
+        pool.ping().await?;
+        backend.await??;
+        Ok(())
+    }
+
+    #[test]
+    fn sdk_configuration_rejects_unbounded_pools_and_duplicate_shards() {
+        let config = UltraKvClientConfig {
+            routing_mode: SdkRoutingMode::Direct,
+            hot_endpoint: String::from("127.0.0.1:1"),
+            shared_nothing_endpoints: vec![String::from("127.0.0.1:2")],
+            warm_endpoint: String::from("127.0.0.1:3"),
+            cold_endpoint: String::from("127.0.0.1:4"),
+            persistent_endpoint: String::from("127.0.0.1:5"),
+            unified_endpoint: String::from("127.0.0.1:6"),
+            pool_size_per_target: 0,
+            pool_acquire_timeout: Duration::from_millis(1),
+        };
+        assert!(config.validate().is_err());
+        assert!(parse_endpoints("127.0.0.1:1,127.0.0.1:1").is_err());
+        assert!(parse_endpoints(" , ").is_err());
+        assert!(SdkRoutingMode::parse("unknown").is_err());
+    }
+}
