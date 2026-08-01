@@ -2,9 +2,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bytes::Bytes;
-
-use crate::application::engine::KvEngine;
+use crate::application::engine::{EngineValue, KvEngine};
 use crate::application::use_cases::EngineStats;
 use crate::domain::entities::storage::StorageClass;
 use crate::domain::ports::local_ram_engine::LocalRamEngineConfig;
@@ -45,6 +43,16 @@ pub struct HotEngine {
 impl HotEngine {
     pub fn new(config: LocalRamEngineConfig) -> KvResult<Self> {
         let config = config.validate()?;
+        if config.max_key_bytes > u32::MAX as usize {
+            return Err(KvError::InvalidConfig(
+                "HOT max key bytes must fit in 32 bits",
+            ));
+        }
+        if config.max_value_bytes > u32::MAX as usize {
+            return Err(KvError::InvalidConfig(
+                "HOT max value bytes must fit in 32 bits",
+            ));
+        }
         Ok(Self {
             cache: Arc::new(DashMapHotStore::new()),
             metrics: config.metrics_enabled.then(|| Arc::new(HotMetrics::new())),
@@ -58,7 +66,7 @@ impl HotEngine {
         removed
     }
 
-    pub fn get_now(&self, key: &[u8]) -> KvResult<Option<Bytes>> {
+    pub fn get_now(&self, key: &[u8]) -> KvResult<Option<EngineValue>> {
         self.lookup(key, true)
     }
 
@@ -96,14 +104,14 @@ impl HotEngine {
         }
     }
 
-    fn lookup(&self, key: &[u8], count_request: bool) -> KvResult<Option<Bytes>> {
+    fn lookup(&self, key: &[u8], count_request: bool) -> KvResult<Option<EngineValue>> {
         self.validate_key(key)?;
         match self.cache.lookup(key, now_ms) {
             HotLookup::Hit(value) => {
                 if count_request {
                     self.record_hit();
                 }
-                Ok(Some(value))
+                Ok(Some(EngineValue::from_packed_hot(value)))
             }
             HotLookup::Expired(record) => {
                 if self.cache.remove_if_record(key, &record) {
@@ -153,9 +161,8 @@ impl HotEngine {
         expires_at_ms: Option<u64>,
         now_ms: u64,
     ) -> Result<bool, HotAdmissionLimit> {
-        let (key, record) = build_hot_entry(key, value, expires_at_ms);
+        let record = build_hot_entry(key, value, expires_at_ms);
         self.cache.try_set(
-            key,
             record,
             now_ms,
             self.config.max_entries,
@@ -227,7 +234,7 @@ impl KvEngine for HotEngine {
     fn get<'operation>(
         &'operation mut self,
         key: &'operation [u8],
-    ) -> impl Future<Output = KvResult<Option<Bytes>>> + Send + 'operation {
+    ) -> impl Future<Output = KvResult<Option<EngineValue>>> + Send + 'operation {
         std::future::ready(self.get_now(key))
     }
 

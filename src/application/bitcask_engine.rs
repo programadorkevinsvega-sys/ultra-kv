@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use tracing::{Instrument, info_span};
 
-use crate::application::engine::KvEngine;
+use crate::application::engine::{EngineValue, KvEngine};
 use crate::application::use_cases::EngineStats;
 use crate::application::warm_pipeline::{WarmPipeline, WarmWriteSequencer};
 use crate::domain::entities::record::ValueRecord;
@@ -248,13 +248,13 @@ impl KvEngine for BitcaskEngine {
     fn get<'operation>(
         &'operation mut self,
         key: &'operation [u8],
-    ) -> impl Future<Output = KvResult<Option<Bytes>>> + Send + 'operation {
+    ) -> impl Future<Output = KvResult<Option<EngineValue>>> + Send + 'operation {
         let span = info_span!("bitcask_engine.get", key_len = key.len());
         async move {
             self.validate_key(key)?;
             let record = self.disk.get(key, now_ms()).await?;
             self.record_read(record.is_some());
-            Ok(record.map(|value| value.value))
+            Ok(record.map(|value| value.value.into()))
         }
         .instrument(span)
     }

@@ -5,6 +5,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
+use crate::application::engine::EngineValue;
 use crate::infrastructure::protocol::{
     MAX_PROTOCOL_FRAME_BYTES, V2_MAX_PIPELINE_BYTES, V2_MAX_PIPELINE_OPS, decode,
     decode_v2_envelope, encode_into, encode_v2_envelope,
@@ -302,7 +303,7 @@ fn parse_ack_response(response: EngineResponse, operation: &'static str) -> KvRe
 
 fn parse_get_response(response: EngineResponse) -> KvResult<Option<Bytes>> {
     match response {
-        EngineResponse::Value { value } => Ok(value),
+        EngineResponse::Value { value } => Ok(value.map(EngineValue::into_bytes)),
         EngineResponse::Error { code, message } => remote_error(code, message),
         _ => Err(KvError::Protocol("unexpected engine response for get")),
     }
@@ -448,7 +449,7 @@ mod tests {
 
         assert_eq!(
             parse_get_response(EngineResponse::Value {
-                value: Some(Bytes::from_static(b"value")),
+                value: Some(Bytes::from_static(b"value").into()),
             })
             .expect("get"),
             Some(Bytes::from_static(b"value"))

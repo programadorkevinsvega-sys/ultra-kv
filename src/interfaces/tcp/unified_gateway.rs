@@ -449,10 +449,9 @@ async fn execute_request(
             client.ping().await?;
             Ok(EngineResponse::Pong)
         }
-        EngineRequest::Get { key } => client
-            .get(key)
-            .await
-            .map(|value| EngineResponse::Value { value }),
+        EngineRequest::Get { key } => client.get(key).await.map(|value| EngineResponse::Value {
+            value: value.map(Into::into),
+        }),
         EngineRequest::Set { key, value, ttl_ms } => {
             client.set(key, value, ttl_ms).await?;
             Ok(EngineResponse::Ack)

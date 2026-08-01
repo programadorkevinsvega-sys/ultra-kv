@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 
-use crate::application::engine::KvEngine;
+use crate::application::engine::{EngineValue, KvEngine};
 use crate::application::use_cases::EngineStats;
 use crate::domain::entities::storage::StorageClass;
 use crate::domain::ports::local_ram_engine::{
@@ -273,8 +273,10 @@ impl KvEngine for SharedNothingEngine {
     fn get<'operation>(
         &'operation mut self,
         key: &'operation [u8],
-    ) -> impl Future<Output = KvResult<Option<Bytes>>> + Send + 'operation {
-        std::future::ready(LocalRamEngine::get(self, key, now_ms()))
+    ) -> impl Future<Output = KvResult<Option<EngineValue>>> + Send + 'operation {
+        std::future::ready(
+            LocalRamEngine::get(self, key, now_ms()).map(|value| value.map(Into::into)),
+        )
     }
 
     fn set<'operation>(

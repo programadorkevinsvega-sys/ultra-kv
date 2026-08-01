@@ -9,7 +9,7 @@ use dashmap::mapref::entry::Entry;
 use tokio::sync::Mutex;
 use tracing::warn;
 
-use crate::application::engine::KvEngine;
+use crate::application::engine::{EngineValue, KvEngine};
 use crate::application::use_cases::EngineStats;
 use crate::application::warm_pipeline::{WarmPipeline, WarmWriteSequencer, stable_warm_partition};
 use crate::domain::entities::record::ValueRecord;
@@ -186,11 +186,14 @@ impl WarmEngine {
         removed
     }
 
-    async fn get_operation(&self, key: &[u8]) -> KvResult<Option<Bytes>> {
+    async fn get_operation(&self, key: &[u8]) -> KvResult<Option<EngineValue>> {
         self.validate_key(key)?;
         let partition = self.key_partition(key)?;
         let key_guard = self.state.key_locks[partition].lock().await;
-        let result = self.get_locked(key, now_ms()).await;
+        let result = self
+            .get_locked(key, now_ms())
+            .await
+            .map(|value| value.map(Into::into));
         drop(key_guard);
         result
     }
@@ -695,7 +698,7 @@ impl KvEngine for WarmEngine {
     fn get<'operation>(
         &'operation mut self,
         key: &'operation [u8],
-    ) -> impl Future<Output = KvResult<Option<Bytes>>> + Send + 'operation {
+    ) -> impl Future<Output = KvResult<Option<EngineValue>>> + Send + 'operation {
         self.get_operation(key)
     }
 

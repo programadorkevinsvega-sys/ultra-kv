@@ -14,7 +14,7 @@ pub use application::bitcask_engine::{
 };
 pub use application::cold_engine::{ColdEngine, ColdEngineConfig};
 pub use application::dashmap_engine::DashMapEngine;
-pub use application::engine::KvEngine;
+pub use application::engine::{EngineValue, KvEngine};
 pub use application::observability::{
     EngineObservabilitySnapshot, OperationalAlert, OperationalAlertThresholds, PolicyAlert,
     PolicyAlertThresholds, PolicyMetricsSnapshot, StorageClassMetricsSnapshot,

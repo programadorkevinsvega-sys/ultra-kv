@@ -259,8 +259,13 @@ una segunda semántica de almacenamiento.
   hace un `flush` por lote bounded.
 - Telemetría opt-in de lotes v2: cantidad, errores, operaciones y bytes, con
   máximos locales y dimensiones OTEL de cardinalidad fija.
-- HOT fusiona la asignación inicial de clave y valor y conserva GET sin copia;
-  no introduce arena, slab, otro motor ni otro perfil.
+- HOT guarda un owner intrusivo pointer-sized como clave de
+  `DashMap<PackedHotKey, ()>` y separa el payload en una asignación de tamaño
+  exacto; conserva GET sin copia y no introduce arena, slab, otro motor ni otro
+  perfil.
+- `EngineValue` mantiene codificación wire idéntica a `Bytes`; los demás
+  motores siguen respaldándolo con `Bytes` y el SDK recupera `Bytes` sin copia
+  después de decodificar.
 - El benchmark schema 11 aplica una profundidad idéntica a HOT v2 y RESP,
   valida valores exactos y declara que la latencia pipeline es RTT de lote por
   operación.
@@ -277,9 +282,10 @@ una segunda semántica de almacenamiento.
 - Completar cobertura, Loom/Miri aplicables, mutation y benchmark de regresión.
 - Regenerar el gate MI.2 porque el artefacto `latest.json` anterior no incluye
   pipeline v2, telemetría de lotes, profundidad justa ni asignación fusionada.
-- Repetir el baseline de 1.000.000 de claves con profundidad 1 y después el A/B
-  con una profundidad mayor idéntica; no atribuir todavía mejoras de RSS,
-  migraciones, kernel time ni ops/core al código nuevo.
+- Repetir el A/B de 8.000.000 de claves, valores de 256 bytes y pipeline 8; no
+  atribuir todavía al layout compacto mejoras de RSS, throughput, p99,
+  migraciones, kernel time ni ops/core. El criterio de memoria es
+  `<=330 B/clave` incremental sin compresión ni deduplicación.
 
 **Cierre**
 

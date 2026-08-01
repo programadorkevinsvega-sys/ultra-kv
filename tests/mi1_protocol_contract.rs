@@ -102,7 +102,7 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
                 EngineRequest::Get { key } => {
                     assert_eq!(key, Bytes::from_static(b"key"));
                     EngineResponse::Value {
-                        value: Some(Bytes::from_static(b"value")),
+                        value: Some(Bytes::from_static(b"value").into()),
                     }
                 }
                 EngineRequest::Del { key } => {

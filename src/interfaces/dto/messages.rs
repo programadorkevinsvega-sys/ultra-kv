@@ -2,6 +2,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use wincode::{SchemaRead, SchemaWrite};
 
+use crate::application::engine::EngineValue;
 use crate::domain::entities::storage::StorageClass;
 
 #[derive(
@@ -129,7 +130,7 @@ pub enum Response {
     Pong,
     Ack,
     Value {
-        value: Option<Bytes>,
+        value: Option<EngineValue>,
     },
     Deleted {
         existed: bool,

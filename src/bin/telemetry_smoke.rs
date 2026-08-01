@@ -237,7 +237,9 @@ mod tests {
                     }
                 };
                 (
-                    Response::Value { value: Some(value) },
+                    Response::Value {
+                        value: Some(value.into()),
+                    },
                     matches!(mode, ScriptMode::UnexpectedGet),
                 )
             }

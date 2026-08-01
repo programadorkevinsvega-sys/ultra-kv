@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use tokio::sync::Mutex;
 
-use crate::application::engine::KvEngine;
+use crate::application::engine::{EngineValue, KvEngine};
 use crate::application::use_cases::EngineStats;
 use crate::application::warm_pipeline::{WarmPipeline, WarmWriteSequencer, stable_warm_partition};
 use crate::domain::entities::record::ValueRecord;
@@ -117,7 +117,7 @@ impl PersistentEngine {
         removed
     }
 
-    async fn get_operation(&self, key: &[u8]) -> KvResult<Option<Bytes>> {
+    async fn get_operation(&self, key: &[u8]) -> KvResult<Option<EngineValue>> {
         self.validate_key(key)?;
         let partition = self.key_partition(key)?;
         let key_guard = self.state.key_locks[partition].lock().await;
@@ -135,7 +135,7 @@ impl PersistentEngine {
             }
         });
         drop(key_guard);
-        Ok(record.map(|value| value.value))
+        Ok(record.map(|value| value.value.into()))
     }
 
     async fn set_operation(
@@ -298,7 +298,7 @@ impl KvEngine for PersistentEngine {
     fn get<'operation>(
         &'operation mut self,
         key: &'operation [u8],
-    ) -> impl Future<Output = KvResult<Option<Bytes>>> + Send + 'operation {
+    ) -> impl Future<Output = KvResult<Option<EngineValue>>> + Send + 'operation {
         self.get_operation(key)
     }
 

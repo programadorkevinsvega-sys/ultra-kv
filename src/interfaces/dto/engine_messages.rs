@@ -2,6 +2,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use wincode::{SchemaRead, SchemaWrite};
 
+use crate::application::engine::EngineValue;
 use crate::interfaces::dto::messages::DetailedEngineStats;
 use crate::shared::error::KvError;
 
@@ -113,7 +114,7 @@ pub enum EngineResponse {
     Pong,
     Ack,
     Value {
-        value: Option<Bytes>,
+        value: Option<EngineValue>,
     },
     Deleted {
         existed: bool,
@@ -262,7 +263,7 @@ mod tests {
             EngineResponse::Pong,
             EngineResponse::Ack,
             EngineResponse::Value {
-                value: Some(Bytes::from_static(b"value")),
+                value: Some(Bytes::from_static(b"value").into()),
             },
             EngineResponse::Deleted { existed: true },
             EngineResponse::Exists { exists: false },

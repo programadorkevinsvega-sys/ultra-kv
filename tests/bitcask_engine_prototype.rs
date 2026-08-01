@@ -46,7 +46,7 @@ async fn assert_engine_contract(engine: &mut impl KvEngine, class: StorageClass)
     assert!(engine.exists(b"contract").await?);
     assert_eq!(
         engine.get(b"contract").await?,
-        Some(Bytes::from_static(b"value"))
+        Some(Bytes::from_static(b"value").into())
     );
     assert!(engine.set_policy(b"contract", class).await?);
     assert!(engine.delete(b"contract").await?);
@@ -234,7 +234,7 @@ async fn durable_bitcask_engine_recovers_acknowledged_state() -> KvResult<()> {
     )?;
     assert_eq!(
         recovered.get(b"durable").await?,
-        Some(Bytes::from_static(b"value"))
+        Some(Bytes::from_static(b"value").into())
     );
     assert!(recovered.delete(b"durable").await?);
     recovered.shutdown(Duration::from_secs(1)).await

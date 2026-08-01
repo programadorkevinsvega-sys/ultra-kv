@@ -7,6 +7,11 @@ Resultados completos de la campaña RAM con 8.000.000 de claves, operaciones
 > agosto de 2026. Comparan UltraKV Native v2/Wincode con servidores RESP y no
 > constituyen una garantía universal de rendimiento. Los cuatro proveedores se
 > ejecutaron de forma secuencial y aislada, nunca simultáneamente.
+>
+> **Baseline histórico:** la implementación posterior del owner compacto de
+> HOT todavía no ha sido medida con esta campaña. Hasta repetir exactamente el
+> mismo perfil, `530,65 B/clave` continúa siendo el último resultado válido y
+> no debe sustituirse por la estimación teórica del nuevo layout.
 
 ## Resumen ejecutivo
 

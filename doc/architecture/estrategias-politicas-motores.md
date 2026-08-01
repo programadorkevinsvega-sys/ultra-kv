@@ -69,8 +69,12 @@ de DashMap y nunca espera un mutex global. El servidor omite el temporizador de
 ejecución de esas operaciones CPU-only, pero mantiene los deadlines de lectura
 y escritura TCP. Los buffers de serialización y framing se reutilizan por
 conexión y la capacidad no se transfiere ni descarta en cada respuesta. La
-inserción inicial fusiona clave y valor en una sola asignación contigua con dos
-vistas `Bytes`; GET sigue devolviendo una vista refcounted sin copiar el valor.
+tabla guarda `DashMap<PackedHotKey, ()>`: la clave y los metadatos viven en un
+bloque de control intrusivo, mientras el payload usa una asignación de tamaño
+exacto. Para valores de 256 bytes esto evita elevar el payload a la clase de
+320 bytes del allocator al concatenarle la clave. GET incrementa el contador
+de referencias del bloque, devuelve `EngineValue` sin copiar y conserva la
+codificación wire histórica de `Bytes`.
 
 El transporte v2 drena únicamente frames ya disponibles y acumula respuestas
 en orden hasta el primer límite de operaciones, bytes, tiempo o `WouldBlock`.
@@ -188,16 +192,17 @@ hard limit exacto del RSS. La reserva deja espacio para runtime, allocator,
 índices Bitcask, colas y pools de I/O.
 
 Los bytes incrementales por clave de un benchmark son RSS, no el tamaño exacto
-de `HotRecord`: incluyen capacidad de DashMap, fragmentación, páginas retenidas
-por mimalloc y memoria del runtime. Solo deben compararse con proceso fresco,
-dataset, claves, payload y preparación idénticos. Para un payload de 256 bytes,
-un objetivo total de 250-300 bytes por clave no es físicamente representativo;
-el objetivo de optimización vigente es 450-500 bytes sin copiar valores en GET.
-El último baseline previo al pipeline v2 y a la asignación fusionada fue
-`453,33 B/clave` para HOT y `376,46 B/clave` para Redis con
-1.000.000 de claves y valores de 256 bytes. Ese dato no certifica el código
-actual: debe regenerarse el mismo benchmark antes de atribuir una reducción de
-RSS o una mejora de ops/core a estos cambios.
+del registro HOT: incluyen capacidad de DashMap, fragmentación, páginas
+retenidas por mimalloc y memoria del runtime. Solo deben compararse con proceso
+fresco, dataset, claves, payload y preparación idénticos. Para un payload de
+256 bytes, las claves de lectura de la campaña agregan 19 bytes antes de contar
+índices o metadatos: el piso sin compresión ni deduplicación es 275 bytes por
+clave. Por eso `200 B/clave` no es un objetivo físicamente válido para ese
+dataset. El criterio vigente es `<=330 B/clave` sin compresión, deduplicación ni
+copia en GET. El layout compacto estima aproximadamente 323 B/clave para ese
+caso, pero esa cifra no es evidencia RSS. El baseline medido antes del cambio
+fue `530,65 B/clave` para HOT con 8.000.000 de claves; debe repetirse la campaña
+idéntica antes de declarar alcanzado el objetivo o ausencia de regresión.
 
 ## Observabilidad
 

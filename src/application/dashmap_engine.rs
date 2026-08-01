@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use crate::application::engine::KvEngine;
+use crate::application::engine::{EngineValue, KvEngine};
 use crate::application::use_cases::{EngineStats, KvUseCase};
 use crate::domain::entities::storage::StorageClass;
 use crate::shared::error::KvResult;
@@ -30,8 +30,13 @@ impl KvEngine for DashMapEngine {
     fn get<'operation>(
         &'operation mut self,
         key: &'operation [u8],
-    ) -> impl Future<Output = KvResult<Option<Bytes>>> + Send + 'operation {
-        async move { self.use_case.get(key).await }
+    ) -> impl Future<Output = KvResult<Option<EngineValue>>> + Send + 'operation {
+        async move {
+            self.use_case
+                .get(key)
+                .await
+                .map(|value| value.map(Into::into))
+        }
     }
 
     fn set<'operation>(

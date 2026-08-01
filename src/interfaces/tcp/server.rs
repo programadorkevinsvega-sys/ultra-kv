@@ -2167,7 +2167,7 @@ mod tests {
         let mut framed = Framed::new(server_stream, LengthDelimitedCodec::new());
         let mut out = BytesMut::new();
         let oversized = Response::Value {
-            value: Some(Bytes::from(vec![0; MAX_PROTOCOL_FRAME_BYTES + 1])),
+            value: Some(Bytes::from(vec![0; MAX_PROTOCOL_FRAME_BYTES + 1]).into()),
         };
         assert!(
             send_response(

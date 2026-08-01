@@ -917,7 +917,9 @@ fn execute_request(
     match request {
         BorrowedRequest::Ping => Response::Pong,
         BorrowedRequest::Get { key } => match engine.get(key, now_ms()) {
-            Ok(value) => Response::Value { value },
+            Ok(value) => Response::Value {
+                value: value.map(Into::into),
+            },
             Err(error) => error_response(error),
         },
         BorrowedRequest::Set {
@@ -963,7 +965,9 @@ fn execute_engine_request(
     match request {
         BorrowedEngineRequest::Ping => EngineResponse::Pong,
         BorrowedEngineRequest::Get { key } => match engine.get(key, now_ms()) {
-            Ok(value) => EngineResponse::Value { value },
+            Ok(value) => EngineResponse::Value {
+                value: value.map(Into::into),
+            },
             Err(error) => engine_error_response(error),
         },
         BorrowedEngineRequest::Set { key, value, ttl_ms } => {

@@ -35,7 +35,7 @@ async fn assert_common_hot_contract(engine: &mut impl KvEngine) -> Result<(), Kv
     assert!(engine.exists(b"key").await?);
     assert_eq!(
         engine.get(b"key").await?,
-        Some(Bytes::from_static(b"value"))
+        Some(Bytes::from_static(b"value").into())
     );
     assert!(engine.set_policy(b"key", StorageClass::Hot).await?);
     assert!(engine.delete(b"key").await?);
@@ -189,7 +189,7 @@ async fn dashmap_hot_reclaims_expired_entries_only_when_admission_needs_space()
         .await?;
     assert_eq!(
         engine.get(b"new").await?,
-        Some(Bytes::from_static(b"value"))
+        Some(Bytes::from_static(b"value").into())
     );
     assert_eq!(engine.stats().items, 1);
     assert!(engine.stats().ttl_sweep_removals >= 1);
@@ -205,7 +205,10 @@ async fn dashmap_hot_memory_budget_accepts_exact_boundary_and_rejects_growth()
         engine.set(b"k", b"vv", None, StorageClass::Hot).await,
         Err(KvError::CacheMemoryCapacityExhausted { max_bytes: 130 })
     ));
-    assert_eq!(engine.get(b"k").await?, Some(Bytes::from_static(b"v")));
+    assert_eq!(
+        engine.get(b"k").await?,
+        Some(Bytes::from_static(b"v").into())
+    );
     assert_eq!(engine.stats().cache_memory_bytes, 130);
     Ok(())
 }
@@ -285,7 +288,9 @@ async fn targeted_hot_v2_pipeline_preserves_request_order_and_exact_values()
         responses,
         vec![
             EngineResponse::Ack,
-            EngineResponse::Value { value: Some(value) },
+            EngineResponse::Value {
+                value: Some(value.into()),
+            },
             EngineResponse::Exists { exists: true },
             EngineResponse::Deleted { existed: true },
             EngineResponse::Value { value: None },

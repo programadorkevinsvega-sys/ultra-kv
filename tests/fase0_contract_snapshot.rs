@@ -60,7 +60,7 @@ fn every_request_and_response_variant_roundtrips() -> Result<(), Box<dyn std::er
         Response::Pong,
         Response::Ack,
         Response::Value {
-            value: Some(Bytes::from_static(b"value")),
+            value: Some(Bytes::from_static(b"value").into()),
         },
         Response::Deleted { existed: true },
         Response::Stats {
@@ -161,7 +161,7 @@ fn extended_protocol_golden_snapshots_remain_stable() -> Result<(), Box<dyn std:
         ),
         (
             encode(&Response::Value {
-                value: Some(Bytes::from_static(b"value")),
+                value: Some(Bytes::from_static(b"value").into()),
             })?,
             vec![
                 2, 0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, b'v', b'a', b'l', b'u', b'e',
