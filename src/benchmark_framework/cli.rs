@@ -12,8 +12,8 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::benchmark_framework::config::parse_config;
 use crate::benchmark_framework::engines::{
-    EngineBatchOperation, EngineBatchResponse, EngineConnection, StartedEngine,
-    start_engine_with_external_data_dir,
+    EngineBatchOperation, EngineBatchResponse, EngineConnection, ExternalEngineOptions,
+    StartedEngine, start_engine_with_external_data_dir,
 };
 use crate::benchmark_framework::graphs::svg::write_line_chart;
 use crate::benchmark_framework::metrics::affinity::{ProcessAffinityGuard, parse_cpu_set};
@@ -23,6 +23,7 @@ use crate::benchmark_framework::metrics::process::{
     DiskStats, ProcSamples, cpu_affinity, read_diskstats, snapshot, snapshot_process,
     start_process_sampling, start_sampling,
 };
+use crate::benchmark_framework::metrics::remote_agent::{RemoteMetricsClient, RemotePerfPlan};
 use crate::benchmark_framework::model::{
     AnalysisReport, ArtifactPaths, BenchmarkCaseOrder, BenchmarkConfig, BenchmarkMethodology,
     BenchmarkReport, EngineCounters, EngineKind, HardwareCounterMode, LatencyStats, MachineProfile,
@@ -400,9 +401,7 @@ async fn run_isolated_campaign(
                                 start_engine_with_external_data_dir(
                                     engine_kind,
                                     &case_dir,
-                                    external_endpoint_for(config, engine_kind),
-                                    external_pid_for(config, engine_kind),
-                                    external_data_dir_for(config, engine_kind),
+                                    external_engine_options(config, engine_kind)?,
                                     *scenario,
                                     *dataset_size,
                                 )
@@ -597,9 +596,7 @@ async fn prepare_engine_sessions(
             start_engine_with_external_data_dir(
                 *engine_kind,
                 &case_dir,
-                external_endpoint_for(config, *engine_kind),
-                external_pid_for(config, *engine_kind),
-                external_data_dir_for(config, *engine_kind),
+                external_engine_options(config, *engine_kind)?,
                 scenario,
                 dataset_size,
             )
@@ -862,6 +859,15 @@ fn apply_engine_affinity(
             validate_external_cpu_affinity(pid, cpuset)?;
             Ok(None)
         }
+        (None, Some(cpuset)) if started.monitored_cpu_affinity().is_some() => {
+            let observed = started.monitored_cpu_affinity().unwrap_or_default();
+            if !cpu_sets_match(observed, cpuset)? {
+                bail!(
+                    "remote engine CPU affinity `{observed}` does not match requested `{cpuset}`; configure affinity on the server VM"
+                );
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }
@@ -1115,6 +1121,15 @@ fn benchmark_methodology(
                 | EngineKind::Valkey
         )
     });
+    let remote_agents_enabled = [
+        config.metrics_agents.ultrakv_ram_endpoint.as_ref(),
+        config.metrics_agents.redis_memory_endpoint.as_ref(),
+        config.metrics_agents.redis_aof_endpoint.as_ref(),
+        config.metrics_agents.valkey_endpoint.as_ref(),
+        config.metrics_agents.dragonfly_endpoint.as_ref(),
+    ]
+    .into_iter()
+    .any(|endpoint| endpoint.is_some());
     let max_raw_value_bytes = config
         .datasets
         .iter()
@@ -1178,6 +1193,11 @@ fn benchmark_methodology(
             "ultrakv_ram_shared_nothing is an official opt-in RAM/HOT engine with client-side \
              key routing; it does not provide the WARM, COLD, PERSISTENT, or Bitcask \
              capabilities of the DashMap/KvUseCase runtime",
+        ));
+    }
+    if remote_agents_enabled {
+        generalization_limits.push(String::from(
+            "remote engine measurement starts on the agent before its acknowledgement reaches the load generator and stops when the agent receives the stop command; keep control RTT negligible relative to case duration",
         ));
     }
     let preparation_lifecycle = if prepared_reuse {
@@ -1274,10 +1294,15 @@ fn benchmark_methodology(
                  case_sequence preserves the exact execution order",
             ),
         },
-        process_measurement: String::from(
-            "engine CPU/RAM/scheduler counters cover its process tree; load-generator counters \
-             cover only the benchmark parent process, excluding locally spawned engine children",
-        ),
+        process_measurement: if remote_agents_enabled {
+            String::from(
+                "remote engine CPU/RAM/scheduler and optional PMU counters are sampled by the authenticated metrics agent on the engine VM and cover its fixed process tree; load-generator counters cover only the benchmark parent process on the client VM",
+            )
+        } else {
+            String::from(
+                "engine CPU/RAM/scheduler counters cover its process tree; load-generator counters cover only the benchmark parent process, excluding locally spawned engine children",
+            )
+        },
         cpu_affinity: format!(
             "generator requested={}; engine requested={}; observed per-run Cpus_allowed_list is \
              recorded for both processes; Docker benchmark quota BENCH_CPU_LIMIT={}; Docker \
@@ -1376,12 +1401,49 @@ fn canonicalize_benchmark_root(path: &Path, kind: &str) -> Result<std::path::Pat
 
 fn external_endpoint_for(config: &BenchmarkConfig, engine: EngineKind) -> Option<&str> {
     match engine {
+        EngineKind::UltraKvRam => config.ultrakv_ram_endpoint.as_deref(),
         EngineKind::RedisMemory => config.redis_endpoint.as_deref(),
         EngineKind::RedisAof => config.redis_aof_endpoint.as_deref(),
         EngineKind::Valkey => config.valkey_endpoint.as_deref(),
         EngineKind::Dragonfly => config.dragonfly_endpoint.as_deref(),
         _ => None,
     }
+}
+
+fn metrics_agent_for(
+    config: &BenchmarkConfig,
+    engine: EngineKind,
+) -> Result<Option<RemoteMetricsClient>> {
+    let endpoint = match engine {
+        EngineKind::UltraKvRam => config.metrics_agents.ultrakv_ram_endpoint.as_deref(),
+        EngineKind::RedisMemory => config.metrics_agents.redis_memory_endpoint.as_deref(),
+        EngineKind::RedisAof => config.metrics_agents.redis_aof_endpoint.as_deref(),
+        EngineKind::Valkey => config.metrics_agents.valkey_endpoint.as_deref(),
+        EngineKind::Dragonfly => config.metrics_agents.dragonfly_endpoint.as_deref(),
+        _ => None,
+    };
+    endpoint
+        .map(|endpoint| {
+            let token = config
+                .metrics_agents
+                .token
+                .as_deref()
+                .context("metrics-agent token is unavailable")?;
+            RemoteMetricsClient::new(endpoint, token, config.metrics_agents.request_timeout_ms)
+        })
+        .transpose()
+}
+
+fn external_engine_options(
+    config: &BenchmarkConfig,
+    engine: EngineKind,
+) -> Result<ExternalEngineOptions<'_>> {
+    Ok(ExternalEngineOptions {
+        endpoint: external_endpoint_for(config, engine),
+        monitored_pid: external_pid_for(config, engine),
+        remote_metrics: metrics_agent_for(config, engine)?,
+        data_dir: external_data_dir_for(config, engine),
+    })
 }
 
 fn external_pid_for(config: &BenchmarkConfig, engine: EngineKind) -> Option<u32> {
@@ -1639,6 +1701,7 @@ async fn run_single_case_internal(
     let counter_result = engine.fetch_engine_counters().await;
     let counter_before = faults.resolve(BenchmarkStage::CountersBefore, counter_result)?;
     let pid = engine.pid();
+    let remote_metrics = engine.remote_metrics().cloned();
     let load_generator_pid = std::process::id();
     let process_result = pid
         .map(snapshot)
@@ -1650,21 +1713,41 @@ async fn run_single_case_internal(
         });
     let (proc_before, generator_before) =
         faults.resolve(BenchmarkStage::ProcessBefore, process_result)?;
-    let monitored_cpu_affinity = pid.map(cpu_affinity).transpose()?.unwrap_or_default();
+    let monitored_cpu_affinity = match engine.monitored_cpu_affinity() {
+        Some(affinity) => affinity.to_string(),
+        None => pid.map(cpu_affinity).transpose()?.unwrap_or_default(),
+    };
     let load_generator_cpu_affinity = cpu_affinity(load_generator_pid)?;
     let disk_before = sample_diskstats(engine.disk_device.as_str());
-    let mut engine_perf = PerfStatMonitor::start(
-        hardware_counters.mode,
-        pid,
-        hardware_counters.l2_references_event.as_deref(),
-        hardware_counters.l2_misses_event.as_deref(),
-    )?;
+    let mut engine_perf = if remote_metrics.is_none() {
+        Some(PerfStatMonitor::start(
+            hardware_counters.mode,
+            pid,
+            hardware_counters.l2_references_event.as_deref(),
+            hardware_counters.l2_misses_event.as_deref(),
+        )?)
+    } else {
+        None
+    };
     let mut generator_perf = PerfStatMonitor::start(
         hardware_counters.mode,
         Some(load_generator_pid),
         hardware_counters.l2_references_event.as_deref(),
         hardware_counters.l2_misses_event.as_deref(),
     )?;
+    let remote_session = match remote_metrics.as_ref() {
+        Some(client) => Some(
+            client
+                .start(RemotePerfPlan {
+                    mode: hardware_counters.mode,
+                    l2_references_event: hardware_counters.l2_references_event.clone(),
+                    l2_misses_event: hardware_counters.l2_misses_event.clone(),
+                })
+                .await
+                .context("start remote engine measurement")?,
+        ),
+        None => None,
+    };
     let (stop_sampler, sampler_handle) = start_optional_sampling(pid);
     let (stop_generator_sampler, generator_sampler_handle) =
         start_process_sampling(load_generator_pid);
@@ -1673,10 +1756,32 @@ async fn run_single_case_internal(
         progress.emit("measure", &format!("duration_secs={duration_secs}"));
     }
     let measure = Duration::from_secs(duration_secs);
-    let (engine_perf_enable, generator_perf_enable) =
-        tokio::join!(engine_perf.enable(), generator_perf.enable());
-    engine_perf_enable.context("enable engine hardware counters")?;
-    generator_perf_enable.context("enable load-generator hardware counters")?;
+    let (engine_perf_enable, generator_perf_enable) = tokio::join!(
+        async {
+            match engine_perf.as_mut() {
+                Some(perf) => perf.enable().await,
+                None => Ok(()),
+            }
+        },
+        generator_perf.enable()
+    );
+    if let Err(error) = engine_perf_enable
+        .context("enable engine hardware counters")
+        .and(generator_perf_enable.context("enable load-generator hardware counters"))
+    {
+        if let (Some(client), Some(session_id)) = (remote_metrics.as_ref(), remote_session.clone())
+        {
+            let _ = client.abort(session_id).await;
+        }
+        if let Some(perf) = engine_perf.as_mut() {
+            let _ = perf.disable().await;
+        }
+        let _ = generator_perf.disable().await;
+        let _ = stop_generator_sampler.send(true);
+        let _ = finish_optional_sampling(stop_sampler, sampler_handle).await;
+        let _ = generator_sampler_handle.await;
+        return Err(error);
+    }
     let started_at = Instant::now();
     let workers = execute_workers(
         engine,
@@ -1691,16 +1796,64 @@ async fn run_single_case_internal(
         pipeline_depth,
     )
     .await;
-    let workers = faults.resolve(BenchmarkStage::MeasureWorkers, workers)?;
+    let workers = match faults.resolve(BenchmarkStage::MeasureWorkers, workers) {
+        Ok(workers) => workers,
+        Err(error) => {
+            if let (Some(client), Some(session_id)) =
+                (remote_metrics.as_ref(), remote_session.clone())
+            {
+                let _ = client.abort(session_id).await;
+            }
+            if let Some(perf) = engine_perf.as_mut() {
+                let _ = perf.disable().await;
+            }
+            let _ = generator_perf.disable().await;
+            let _ = stop_generator_sampler.send(true);
+            let _ = finish_optional_sampling(stop_sampler, sampler_handle).await;
+            let _ = generator_sampler_handle.await;
+            return Err(error);
+        }
+    };
     let elapsed = started_at.elapsed();
-    let (engine_perf_disable, generator_perf_disable) =
-        tokio::join!(engine_perf.disable(), generator_perf.disable());
-    engine_perf_disable.context("disable engine hardware counters")?;
-    generator_perf_disable.context("disable load-generator hardware counters")?;
+    let (engine_perf_disable, generator_perf_disable) = tokio::join!(
+        async {
+            match engine_perf.as_mut() {
+                Some(perf) => perf.disable().await,
+                None => Ok(()),
+            }
+        },
+        generator_perf.disable()
+    );
+    if let Err(error) = engine_perf_disable
+        .context("disable engine hardware counters")
+        .and(generator_perf_disable.context("disable load-generator hardware counters"))
+    {
+        if let (Some(client), Some(session_id)) = (remote_metrics.as_ref(), remote_session.clone())
+        {
+            let _ = client.abort(session_id).await;
+        }
+        let _ = stop_generator_sampler.send(true);
+        let _ = finish_optional_sampling(stop_sampler, sampler_handle).await;
+        let _ = generator_sampler_handle.await;
+        return Err(error);
+    }
 
     let _ = stop_generator_sampler.send(true);
     let sampled = finish_optional_sampling(stop_sampler, sampler_handle).await;
     let generator_sampled = generator_sampler_handle.await.unwrap_or_default();
+
+    let measured_successful_ops = workers.iter().fold(0u64, |total, worker| {
+        total.saturating_add(worker.successful_ops)
+    });
+    let remote_measurement = match (remote_metrics.as_ref(), remote_session) {
+        (Some(client), Some(session_id)) => Some(
+            client
+                .stop(session_id, measured_successful_ops)
+                .await
+                .context("finish remote engine measurement")?,
+        ),
+        _ => None,
+    };
 
     let process_result = pid
         .map(snapshot)
@@ -1770,13 +1923,18 @@ async fn run_single_case_internal(
     let elapsed_ms = elapsed.as_millis();
     let elapsed_secs = elapsed.as_secs_f64().max(1e-6);
     let throughput_ops_per_sec = (successful_ops as f64) / elapsed_secs;
-    let system = build_system_stats(
-        proc_before,
-        proc_after,
-        sampled,
-        disk_before,
-        disk_after,
-        elapsed_secs,
+    let system = remote_measurement.as_ref().map_or_else(
+        || {
+            build_system_stats(
+                proc_before,
+                proc_after,
+                sampled,
+                disk_before,
+                disk_after,
+                elapsed_secs,
+            )
+        },
+        |measurement| measurement.system.clone(),
     );
     let load_generator_system = build_system_stats(
         generator_before,
@@ -1786,14 +1944,18 @@ async fn run_single_case_internal(
         DiskStats::default(),
         elapsed_secs,
     );
-    let (engine_cpu_efficiency, load_generator_cpu_efficiency) = tokio::join!(
-        engine_perf.finish(successful_ops, &system),
-        generator_perf.finish(successful_ops, &load_generator_system)
-    );
-    let engine_cpu_efficiency =
-        engine_cpu_efficiency.context("collect engine hardware counters")?;
-    let load_generator_cpu_efficiency =
-        load_generator_cpu_efficiency.context("collect load-generator hardware counters")?;
+    let load_generator_cpu_efficiency = generator_perf
+        .finish(successful_ops, &load_generator_system)
+        .await
+        .context("collect load-generator hardware counters")?;
+    let engine_cpu_efficiency = match remote_measurement {
+        Some(measurement) => measurement.cpu_efficiency,
+        None => engine_perf
+            .context("local engine performance monitor is unavailable")?
+            .finish(successful_ops, &system)
+            .await
+            .context("collect engine hardware counters")?,
+    };
     let engine_counters = subtract_counters(counter_before, counter_after);
     let workload = WorkloadMetrics {
         get_ops,
@@ -1822,7 +1984,7 @@ async fn run_single_case_internal(
         failed_ops,
         throughput_ops_per_sec,
         latency_us,
-        monitored_pid: pid,
+        monitored_pid: engine.monitored_pid(),
         monitored_cpu_affinity,
         load_generator_pid: Some(load_generator_pid),
         load_generator_cpu_affinity,
@@ -1852,13 +2014,26 @@ fn start_optional_sampling(
 }
 
 async fn sample_stable_engine_rss(engine: &StartedEngine) -> Result<u64> {
-    let Some(pid) = engine.pid() else {
+    let pid = engine.pid();
+    let remote_metrics = engine.remote_metrics();
+    if pid.is_none() && remote_metrics.is_none() {
         return Ok(0);
-    };
+    }
     tokio::time::sleep(Duration::from_millis(MEMORY_RSS_SETTLE_MS)).await;
     let mut samples = Vec::with_capacity(MEMORY_RSS_SAMPLE_COUNT);
     for sample_index in 0..MEMORY_RSS_SAMPLE_COUNT {
-        samples.push(snapshot(pid)?.rss_bytes);
+        let rss_bytes = match (pid, remote_metrics) {
+            (Some(pid), _) => snapshot(pid)?.rss_bytes,
+            (None, Some(client)) => {
+                client
+                    .snapshot()
+                    .await
+                    .context("sample remote engine RSS")?
+                    .rss_bytes
+            }
+            (None, None) => 0,
+        };
+        samples.push(rss_bytes);
         if sample_index + 1 < MEMORY_RSS_SAMPLE_COUNT {
             tokio::time::sleep(Duration::from_millis(MEMORY_RSS_SAMPLE_INTERVAL_MS)).await;
         }
@@ -3613,6 +3788,7 @@ mod tests {
             perf_l2_references_event: None,
             perf_l2_misses_event: None,
             data_root: String::from("/tmp/data"),
+            ultrakv_ram_endpoint: None,
             redis_endpoint: Some(String::from("127.0.0.1:6379")),
             redis_pid: Some(101),
             redis_aof_endpoint: Some(String::from("127.0.0.1:6383")),
@@ -3622,6 +3798,7 @@ mod tests {
             valkey_pid: Some(102),
             dragonfly_endpoint: Some(String::from("127.0.0.1:6382")),
             dragonfly_pid: Some(103),
+            metrics_agents: crate::benchmark_framework::model::BenchmarkMetricsAgents::default(),
             output_dir: String::from("/tmp/reports"),
         }
     }

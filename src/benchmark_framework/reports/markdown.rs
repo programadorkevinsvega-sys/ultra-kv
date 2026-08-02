@@ -55,6 +55,18 @@ pub fn write_markdown(report: &BenchmarkReport, path: &Path) -> Result<()> {
     );
     out.push_str(
         format!(
+            "- Remote metrics agents: UltraKV `{:?}`, Redis memory `{:?}`, Redis AOF `{:?}`, Valkey `{:?}`, Dragonfly `{:?}`; timeout `{}` ms\n",
+            report.config.metrics_agents.ultrakv_ram_endpoint,
+            report.config.metrics_agents.redis_memory_endpoint,
+            report.config.metrics_agents.redis_aof_endpoint,
+            report.config.metrics_agents.valkey_endpoint,
+            report.config.metrics_agents.dragonfly_endpoint,
+            report.config.metrics_agents.request_timeout_ms,
+        )
+        .as_str(),
+    );
+    out.push_str(
+        format!(
             "- Datasets: `{}`\n",
             report
                 .config

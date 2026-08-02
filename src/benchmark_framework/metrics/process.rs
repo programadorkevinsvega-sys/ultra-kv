@@ -4,10 +4,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ProcSnapshot {
     pub proc_cpu_jiffies: u64,
     pub user_cpu_jiffies: u64,
@@ -23,14 +24,14 @@ pub struct ProcSnapshot {
     pub write_bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ProcSamples {
     pub samples: u64,
     pub rss_max: u64,
     pub rss_sum: u128,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct DiskStats {
     pub read_ios: u64,
     pub write_ios: u64,
@@ -50,6 +51,12 @@ pub fn snapshot(root_pid: u32) -> Result<ProcSnapshot> {
 
 pub fn snapshot_process(pid: u32) -> Result<ProcSnapshot> {
     snapshot_process_with_host_at(Path::new("/proc"), pid)
+}
+
+pub fn process_start_time_ticks(pid: u32) -> Result<u64> {
+    let stat = fs::read_to_string(Path::new("/proc").join(pid.to_string()).join("stat"))
+        .with_context(|| format!("read /proc/{pid}/stat failed"))?;
+    parse_process_start_time_ticks(stat.as_str())
 }
 
 fn snapshot_at(proc_root: &Path, root_pid: u32) -> Result<ProcSnapshot> {
@@ -324,6 +331,20 @@ fn parse_proc_cpu_times(stat_line: &str) -> Result<(u64, u64)> {
     let utime = fields[11].parse::<u64>().unwrap_or(0);
     let stime = fields[12].parse::<u64>().unwrap_or(0);
     Ok((utime, stime))
+}
+
+fn parse_process_start_time_ticks(stat_line: &str) -> Result<u64> {
+    let right = stat_line
+        .rsplit_once(") ")
+        .context("unexpected /proc/<pid>/stat format")?
+        .1;
+    let fields: Vec<&str> = right.split_whitespace().collect();
+    if fields.len() <= 19 {
+        bail!("stat fields too short for process start time");
+    }
+    fields[19]
+        .parse::<u64>()
+        .context("invalid process start time in /proc/<pid>/stat")
 }
 
 fn parse_total_cpu_jiffies(stat_raw: &str) -> Result<u64> {

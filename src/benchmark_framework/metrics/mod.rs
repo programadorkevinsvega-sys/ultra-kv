@@ -1,6 +1,7 @@
 pub mod affinity;
 pub mod perf;
 pub mod process;
+pub mod remote_agent;
 
 use crate::benchmark_framework::metrics::process::{DiskStats, ProcSamples, ProcSnapshot};
 use crate::benchmark_framework::model::SystemStats;

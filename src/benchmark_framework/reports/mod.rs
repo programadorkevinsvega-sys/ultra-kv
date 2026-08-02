@@ -182,6 +182,7 @@ mod tests {
                 perf_l2_references_event: Some("l2_rqsts.references".to_string()),
                 perf_l2_misses_event: Some("l2_rqsts.miss".to_string()),
                 data_root: "/tmp/data".to_string(),
+                ultrakv_ram_endpoint: None,
                 redis_endpoint: None,
                 redis_pid: None,
                 redis_aof_endpoint: None,
@@ -191,6 +192,8 @@ mod tests {
                 valkey_pid: None,
                 dragonfly_endpoint: None,
                 dragonfly_pid: None,
+                metrics_agents: crate::benchmark_framework::model::BenchmarkMetricsAgents::default(
+                ),
                 output_dir: "/tmp/reports".to_string(),
             },
             machine: MachineProfile {

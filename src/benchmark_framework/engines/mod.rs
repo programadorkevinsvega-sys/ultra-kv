@@ -13,6 +13,7 @@ use tokio::process::{Child, Command};
 use tokio::time::sleep;
 
 use crate::benchmark_framework::environment::apply_repository_environment;
+use crate::benchmark_framework::metrics::remote_agent::{RemoteAgentProbe, RemoteMetricsClient};
 use crate::benchmark_framework::model::{EngineCounters, EngineKind, ScenarioKind};
 use crate::benchmark_framework::scenarios::ScenarioProfile;
 use crate::domain::entities::storage::StorageClass;
@@ -77,7 +78,17 @@ pub struct StartedEngine {
     pub disk_device: String,
     child: Option<Child>,
     monitored_pid: Option<u32>,
+    remote_metrics: Option<RemoteMetricsClient>,
+    remote_probe: Option<RemoteAgentProbe>,
     backend: BackendKind,
+}
+
+#[derive(Debug, Default)]
+pub struct ExternalEngineOptions<'a> {
+    pub endpoint: Option<&'a str>,
+    pub monitored_pid: Option<u32>,
+    pub remote_metrics: Option<RemoteMetricsClient>,
+    pub data_dir: Option<&'a Path>,
 }
 
 #[derive(Debug)]
@@ -138,6 +149,21 @@ impl StartedEngine {
 
     pub fn owns_process(&self) -> bool {
         self.child.is_some()
+    }
+
+    pub fn monitored_pid(&self) -> Option<u32> {
+        self.pid()
+            .or_else(|| self.remote_probe.as_ref().map(|probe| probe.target_pid))
+    }
+
+    pub fn remote_metrics(&self) -> Option<&RemoteMetricsClient> {
+        self.remote_metrics.as_ref()
+    }
+
+    pub fn monitored_cpu_affinity(&self) -> Option<&str> {
+        self.remote_probe
+            .as_ref()
+            .map(|probe| probe.cpu_affinity.as_str())
     }
 
     pub async fn connect(&self) -> Result<Box<dyn EngineConnection>> {
@@ -374,9 +400,11 @@ pub async fn start_engine(
     start_engine_with_external_data_dir(
         kind,
         root_run_dir,
-        external_endpoint,
-        external_pid,
-        None,
+        ExternalEngineOptions {
+            endpoint: external_endpoint,
+            monitored_pid: external_pid,
+            ..ExternalEngineOptions::default()
+        },
         scenario,
         dataset_size,
     )
@@ -386,12 +414,16 @@ pub async fn start_engine(
 pub async fn start_engine_with_external_data_dir(
     kind: EngineKind,
     root_run_dir: &Path,
-    external_endpoint: Option<&str>,
-    external_pid: Option<u32>,
-    external_data_dir: Option<&Path>,
+    external: ExternalEngineOptions<'_>,
     scenario: ScenarioKind,
     dataset_size: usize,
 ) -> Result<StartedEngine> {
+    let ExternalEngineOptions {
+        endpoint: external_endpoint,
+        monitored_pid: external_pid,
+        remote_metrics: external_metrics,
+        data_dir: external_data_dir,
+    } = external;
     let engine_dir = root_run_dir.join(kind.id());
     tokio::fs::create_dir_all(&engine_dir)
         .await
@@ -405,8 +437,12 @@ pub async fn start_engine_with_external_data_dir(
 
     match kind {
         EngineKind::UltraKvRam => {
-            let cache_max_entries = benchmark_ram_capacity(scenario, dataset_size)?;
-            start_targeted_hot(kind, &engine_dir, cache_max_entries).await
+            if let Some(endpoint) = external_endpoint {
+                start_external_targeted_hot(kind, &engine_dir, endpoint, external_metrics).await
+            } else {
+                let cache_max_entries = benchmark_ram_capacity(scenario, dataset_size)?;
+                start_targeted_hot(kind, &engine_dir, cache_max_entries).await
+            }
         }
         EngineKind::UltraKvRamSharedNothing => {
             let cache_max_entries = benchmark_ram_capacity(scenario, dataset_size)?;
@@ -427,7 +463,14 @@ pub async fn start_engine_with_external_data_dir(
         }
         EngineKind::RedisMemory => {
             if let Some(endpoint) = external_endpoint {
-                start_external_redis_like(kind, &engine_dir, endpoint, external_pid).await
+                start_external_redis_like(
+                    kind,
+                    &engine_dir,
+                    endpoint,
+                    external_pid,
+                    external_metrics,
+                )
+                .await
             } else {
                 start_redis_like(kind, &engine_dir, RedisFlavor::RedisMemory).await
             }
@@ -439,6 +482,7 @@ pub async fn start_engine_with_external_data_dir(
                     &engine_dir,
                     endpoint,
                     external_pid,
+                    external_metrics,
                     external_data_dir,
                 )
                 .await
@@ -448,7 +492,14 @@ pub async fn start_engine_with_external_data_dir(
         }
         EngineKind::Dragonfly => {
             if let Some(endpoint) = external_endpoint {
-                start_external_redis_like(kind, &engine_dir, endpoint, external_pid).await
+                start_external_redis_like(
+                    kind,
+                    &engine_dir,
+                    endpoint,
+                    external_pid,
+                    external_metrics,
+                )
+                .await
             } else {
                 start_redis_like(kind, &engine_dir, RedisFlavor::Dragonfly).await
             }
@@ -456,7 +507,14 @@ pub async fn start_engine_with_external_data_dir(
         EngineKind::Keydb => start_redis_like(kind, &engine_dir, RedisFlavor::Keydb).await,
         EngineKind::Valkey => {
             if let Some(endpoint) = external_endpoint {
-                start_external_redis_like(kind, &engine_dir, endpoint, external_pid).await
+                start_external_redis_like(
+                    kind,
+                    &engine_dir,
+                    endpoint,
+                    external_pid,
+                    external_metrics,
+                )
+                .await
             } else {
                 start_redis_like(kind, &engine_dir, RedisFlavor::Valkey).await
             }
@@ -531,6 +589,40 @@ async fn start_targeted_hot(
         disk_device: String::new(),
         child: Some(child),
         monitored_pid: None,
+        remote_metrics: None,
+        remote_probe: None,
+        backend: BackendKind::UltraKvTargeted {
+            target: EngineTarget::Hot,
+        },
+    })
+}
+
+async fn start_external_targeted_hot(
+    kind: EngineKind,
+    engine_dir: &Path,
+    endpoint: &str,
+    remote_metrics: Option<RemoteMetricsClient>,
+) -> Result<StartedEngine> {
+    let remote_metrics =
+        remote_metrics.context("remote HOT requires --ultrakv-ram-metrics-agent-endpoint")?;
+    wait_targeted_ultrakv_ready(endpoint, EngineTarget::Hot).await?;
+    let remote_probe = remote_metrics
+        .probe()
+        .await
+        .context("probe remote HOT metrics agent")?;
+
+    Ok(StartedEngine {
+        kind,
+        name: String::from("UltraKV (HOT DashMap, native v1, remote)"),
+        version: String::from("unreported-remote"),
+        protocol: String::from("UltraKV Native v1/Wincode"),
+        endpoint: endpoint.to_string(),
+        data_dir: engine_dir.to_path_buf(),
+        disk_device: remote_probe.disk_device.clone(),
+        child: None,
+        monitored_pid: None,
+        remote_metrics: Some(remote_metrics),
+        remote_probe: Some(remote_probe),
         backend: BackendKind::UltraKvTargeted {
             target: EngineTarget::Hot,
         },
@@ -621,6 +713,8 @@ async fn start_ultrakv_with_runtime_and_faults(
         disk_device,
         child: Some(child),
         monitored_pid: None,
+        remote_metrics: None,
+        remote_probe: None,
         backend: BackendKind::UltraKvTargeted { target },
     })
 }
@@ -689,6 +783,8 @@ async fn start_shared_nothing(
         disk_device: String::new(),
         child: Some(child),
         monitored_pid: None,
+        remote_metrics: None,
+        remote_probe: None,
         backend: BackendKind::UltraKvSharedNothingTargeted {
             endpoints,
             target: EngineTarget::SharedNothing,
@@ -761,12 +857,14 @@ async fn start_external_redis_like(
     engine_dir: &Path,
     endpoint: &str,
     monitored_pid: Option<u32>,
+    remote_metrics: Option<RemoteMetricsClient>,
 ) -> Result<StartedEngine> {
     start_external_redis_like_with_data_dir_and_faults(
         kind,
         engine_dir,
         endpoint,
         monitored_pid,
+        remote_metrics,
         None,
         &NoEngineFaults,
     )
@@ -778,6 +876,7 @@ async fn start_external_redis_like_with_data_dir(
     engine_dir: &Path,
     endpoint: &str,
     monitored_pid: Option<u32>,
+    remote_metrics: Option<RemoteMetricsClient>,
     external_data_dir: Option<&Path>,
 ) -> Result<StartedEngine> {
     start_external_redis_like_with_data_dir_and_faults(
@@ -785,6 +884,7 @@ async fn start_external_redis_like_with_data_dir(
         engine_dir,
         endpoint,
         monitored_pid,
+        remote_metrics,
         external_data_dir,
         &NoEngineFaults,
     )
@@ -805,6 +905,7 @@ async fn start_external_redis_like_with_faults(
         endpoint,
         monitored_pid,
         None,
+        None,
         faults,
     )
     .await
@@ -815,12 +916,23 @@ async fn start_external_redis_like_with_data_dir_and_faults(
     engine_dir: &Path,
     endpoint: &str,
     monitored_pid: Option<u32>,
+    remote_metrics: Option<RemoteMetricsClient>,
     external_data_dir: Option<&Path>,
     faults: &impl EngineFaults,
 ) -> Result<StartedEngine> {
-    let monitored_pid = monitored_pid.context("external engine host PID is required")?;
-    if !Path::new(format!("/proc/{monitored_pid}/stat").as_str()).is_file() {
-        bail!("external engine host PID {monitored_pid} is not running");
+    if monitored_pid.is_some() && remote_metrics.is_some() {
+        bail!("external engine cannot use both a local PID and a remote metrics agent");
+    }
+    let remote_probe = match remote_metrics.as_ref() {
+        Some(client) => Some(client.probe().await.context("probe remote metrics agent")?),
+        None => None,
+    };
+    if let Some(monitored_pid) = monitored_pid {
+        if !Path::new(format!("/proc/{monitored_pid}/stat").as_str()).is_file() {
+            bail!("external engine host PID {monitored_pid} is not running");
+        }
+    } else if remote_probe.is_none() {
+        bail!("external engine requires a local PID or remote metrics agent");
     }
     wait_redis_ready(endpoint).await?;
     let version_result = fetch_redis_server_version(endpoint, kind).await;
@@ -833,9 +945,10 @@ async fn start_external_redis_like_with_data_dir_and_faults(
     let data_dir = external_data_dir
         .map(Path::to_path_buf)
         .unwrap_or(artifact_data_dir);
-    let disk_device = match external_data_dir {
-        Some(path) => detect_disk_device_with_faults(path, faults)?,
-        None => String::new(),
+    let disk_device = match (remote_probe.as_ref(), external_data_dir) {
+        (Some(probe), _) => probe.disk_device.clone(),
+        (None, Some(path)) => detect_disk_device_with_faults(path, faults)?,
+        (None, None) => String::new(),
     };
 
     Ok(StartedEngine {
@@ -847,7 +960,9 @@ async fn start_external_redis_like_with_data_dir_and_faults(
         data_dir,
         disk_device,
         child: None,
-        monitored_pid: Some(monitored_pid),
+        monitored_pid,
+        remote_metrics,
+        remote_probe,
         backend: BackendKind::RedisLike,
     })
 }
@@ -917,6 +1032,8 @@ async fn start_redis_like_with_faults(
         disk_device,
         child: Some(child),
         monitored_pid: None,
+        remote_metrics: None,
+        remote_probe: None,
         backend: BackendKind::RedisLike,
     })
 }
@@ -2253,6 +2370,8 @@ keyspace_hits:not-a-number
             disk_device: String::new(),
             child: None,
             monitored_pid: None,
+            remote_metrics: None,
+            remote_probe: None,
             backend: BackendKind::UltraKvTargeted {
                 target: EngineTarget::Hot,
             },
@@ -2307,6 +2426,8 @@ keyspace_hits:not-a-number
             disk_device: String::new(),
             child: None,
             monitored_pid: None,
+            remote_metrics: None,
+            remote_probe: None,
             backend: BackendKind::UltraKvTargeted {
                 target: EngineTarget::Hot,
             },
@@ -2331,6 +2452,8 @@ keyspace_hits:not-a-number
             disk_device: String::new(),
             child: None,
             monitored_pid: None,
+            remote_metrics: None,
+            remote_probe: None,
             backend: BackendKind::RedisLike,
         };
         assert!(
@@ -2589,6 +2712,8 @@ keyspace_hits:not-a-number
             disk_device: String::new(),
             child: None,
             monitored_pid: Some(std::process::id()),
+            remote_metrics: None,
+            remote_probe: None,
             backend: BackendKind::UltraKvTargeted {
                 target: EngineTarget::Hot,
             },
@@ -2628,6 +2753,8 @@ keyspace_hits:not-a-number
             disk_device: String::new(),
             child: Some(child),
             monitored_pid: Some(std::process::id()),
+            remote_metrics: None,
+            remote_probe: None,
             backend: BackendKind::UltraKvTargeted {
                 target: EngineTarget::Hot,
             },
@@ -2639,7 +2766,7 @@ keyspace_hits:not-a-number
     }
 
     #[tokio::test]
-    async fn external_engine_start_requires_a_live_host_pid() {
+    async fn external_engine_start_requires_a_live_local_or_remote_monitor() {
         let temp = tempfile::tempdir().expect("temporary engine root");
         for kind in [
             EngineKind::RedisMemory,
@@ -2656,8 +2783,12 @@ keyspace_hits:not-a-number
                 16,
             )
             .await
-            .expect_err("missing external PID");
-            assert!(error.to_string().contains("host PID is required"));
+            .expect_err("missing external process monitor");
+            assert!(
+                error
+                    .to_string()
+                    .contains("requires a local PID or remote metrics agent")
+            );
         }
 
         let error = start_engine(

@@ -5,7 +5,8 @@ use anyhow::{Context, Result, bail};
 use crate::benchmark_framework::environment::load_repository_dotenv;
 use crate::benchmark_framework::metrics::affinity::parse_cpu_set;
 use crate::benchmark_framework::model::{
-    BenchmarkCaseOrder, BenchmarkConfig, EngineKind, HardwareCounterMode, ScenarioKind,
+    BenchmarkCaseOrder, BenchmarkConfig, BenchmarkMetricsAgents, EngineKind, HardwareCounterMode,
+    ScenarioKind,
 };
 use crate::infrastructure::protocol::V1_MAX_PIPELINE_OPS;
 use crate::shared::capacity::parse_byte_size;
@@ -63,19 +64,35 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
         .unwrap_or_default();
     let perf_l2_references_event = non_empty_env("ULTRA_KV_BENCH_PERF_L2_REFERENCES_EVENT");
     let perf_l2_misses_event = non_empty_env("ULTRA_KV_BENCH_PERF_L2_MISSES_EVENT");
+    let ultrakv_ram_endpoint_env = non_empty_env("ULTRA_KV_BENCH_ULTRAKV_RAM_ENDPOINT");
+    let mut ultrakv_ram_endpoint = None::<String>;
+    let mut ultrakv_ram_agent_endpoint =
+        non_empty_env("ULTRA_KV_BENCH_ULTRAKV_RAM_METRICS_AGENT_ENDPOINT");
     let redis_endpoint_env = non_empty_env("ULTRA_KV_BENCH_REDIS_ENDPOINT");
     let mut redis_endpoint = None::<String>;
     let mut redis_pid = None::<u32>;
+    let mut redis_agent_endpoint = non_empty_env("ULTRA_KV_BENCH_REDIS_METRICS_AGENT_ENDPOINT");
     let redis_aof_endpoint_env = non_empty_env("ULTRA_KV_BENCH_REDIS_AOF_ENDPOINT");
     let mut redis_aof_endpoint = None::<String>;
     let mut redis_aof_pid = None::<u32>;
     let mut redis_aof_data_dir = non_empty_env("ULTRA_KV_BENCH_REDIS_AOF_DATA_DIR");
+    let mut redis_aof_agent_endpoint =
+        non_empty_env("ULTRA_KV_BENCH_REDIS_AOF_METRICS_AGENT_ENDPOINT");
     let valkey_endpoint_env = non_empty_env("ULTRA_KV_BENCH_VALKEY_ENDPOINT");
     let mut valkey_endpoint = None::<String>;
     let mut valkey_pid = None::<u32>;
+    let mut valkey_agent_endpoint = non_empty_env("ULTRA_KV_BENCH_VALKEY_METRICS_AGENT_ENDPOINT");
     let dragonfly_endpoint_env = non_empty_env("ULTRA_KV_BENCH_DRAGONFLY_ENDPOINT");
     let mut dragonfly_endpoint = None::<String>;
     let mut dragonfly_pid = None::<u32>;
+    let mut dragonfly_agent_endpoint =
+        non_empty_env("ULTRA_KV_BENCH_DRAGONFLY_METRICS_AGENT_ENDPOINT");
+    let metrics_agent_token = non_empty_env("ULTRA_KV_BENCH_METRICS_AGENT_TOKEN");
+    let metrics_agent_request_timeout_ms =
+        non_empty_env("ULTRA_KV_BENCH_METRICS_AGENT_REQUEST_TIMEOUT_MS")
+            .context("ULTRA_KV_BENCH_METRICS_AGENT_REQUEST_TIMEOUT_MS is required")?
+            .parse::<u64>()
+            .context("ULTRA_KV_BENCH_METRICS_AGENT_REQUEST_TIMEOUT_MS must be u64")?;
     let mut output_dir = String::from("reports");
 
     let mut idx = 0usize;
@@ -200,11 +217,32 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
                 hardware_counter_mode = parse_hardware_counter_mode(next)?;
                 idx += 2;
             }
+            "--ultrakv-ram-endpoint" => {
+                let next = args
+                    .get(idx + 1)
+                    .context("--ultrakv-ram-endpoint requires a value")?;
+                ultrakv_ram_endpoint = Some(next.clone());
+                idx += 2;
+            }
+            "--ultrakv-ram-metrics-agent-endpoint" => {
+                let next = args
+                    .get(idx + 1)
+                    .context("--ultrakv-ram-metrics-agent-endpoint requires a value")?;
+                ultrakv_ram_agent_endpoint = Some(next.clone());
+                idx += 2;
+            }
             "--redis-endpoint" => {
                 let next = args
                     .get(idx + 1)
                     .context("--redis-endpoint requires a value")?;
                 redis_endpoint = Some(next.clone());
+                idx += 2;
+            }
+            "--redis-metrics-agent-endpoint" => {
+                let next = args
+                    .get(idx + 1)
+                    .context("--redis-metrics-agent-endpoint requires a value")?;
+                redis_agent_endpoint = Some(next.clone());
                 idx += 2;
             }
             "--redis-pid" => {
@@ -233,6 +271,13 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
                 redis_aof_data_dir = Some(next.clone());
                 idx += 2;
             }
+            "--redis-aof-metrics-agent-endpoint" => {
+                let next = args
+                    .get(idx + 1)
+                    .context("--redis-aof-metrics-agent-endpoint requires a value")?;
+                redis_aof_agent_endpoint = Some(next.clone());
+                idx += 2;
+            }
             "--valkey-endpoint" => {
                 let next = args
                     .get(idx + 1)
@@ -243,6 +288,13 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
             "--valkey-pid" => {
                 let next = args.get(idx + 1).context("--valkey-pid requires a value")?;
                 valkey_pid = Some(parse_pid(next, "--valkey-pid")?);
+                idx += 2;
+            }
+            "--valkey-metrics-agent-endpoint" => {
+                let next = args
+                    .get(idx + 1)
+                    .context("--valkey-metrics-agent-endpoint requires a value")?;
+                valkey_agent_endpoint = Some(next.clone());
                 idx += 2;
             }
             "--dragonfly-endpoint" => {
@@ -257,6 +309,13 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
                     .get(idx + 1)
                     .context("--dragonfly-pid requires a value")?;
                 dragonfly_pid = Some(parse_pid(next, "--dragonfly-pid")?);
+                idx += 2;
+            }
+            "--dragonfly-metrics-agent-endpoint" => {
+                let next = args
+                    .get(idx + 1)
+                    .context("--dragonfly-metrics-agent-endpoint requires a value")?;
+                dragonfly_agent_endpoint = Some(next.clone());
                 idx += 2;
             }
             "--data-root" => {
@@ -342,27 +401,78 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
     if data_root.trim().is_empty() {
         bail!("benchmark data root must not be empty");
     }
-    if redis_endpoint.is_none() && redis_pid.is_some() {
+    if ultrakv_ram_endpoint.is_none() && ultrakv_ram_agent_endpoint.is_some() {
+        ultrakv_ram_endpoint = ultrakv_ram_endpoint_env;
+    }
+    if redis_endpoint.is_none() && (redis_pid.is_some() || redis_agent_endpoint.is_some()) {
         redis_endpoint = redis_endpoint_env;
     }
-    if redis_aof_endpoint.is_none() && redis_aof_pid.is_some() {
+    if redis_aof_endpoint.is_none()
+        && (redis_aof_pid.is_some() || redis_aof_agent_endpoint.is_some())
+    {
         redis_aof_endpoint = redis_aof_endpoint_env;
     }
-    if valkey_endpoint.is_none() && valkey_pid.is_some() {
+    if valkey_endpoint.is_none() && (valkey_pid.is_some() || valkey_agent_endpoint.is_some()) {
         valkey_endpoint = valkey_endpoint_env;
     }
-    if dragonfly_endpoint.is_none() && dragonfly_pid.is_some() {
+    if dragonfly_endpoint.is_none()
+        && (dragonfly_pid.is_some() || dragonfly_agent_endpoint.is_some())
+    {
         dragonfly_endpoint = dragonfly_endpoint_env;
     }
-    validate_external_monitor("redis", redis_endpoint.as_deref(), redis_pid)?;
-    validate_external_monitor("redis-aof", redis_aof_endpoint.as_deref(), redis_aof_pid)?;
-    validate_external_data_dir(
+    validate_external_monitor(
+        "ultrakv-ram",
+        ultrakv_ram_endpoint.as_deref(),
+        None,
+        ultrakv_ram_agent_endpoint.as_deref(),
+    )?;
+    validate_external_monitor(
+        "redis",
+        redis_endpoint.as_deref(),
+        redis_pid,
+        redis_agent_endpoint.as_deref(),
+    )?;
+    validate_external_monitor(
         "redis-aof",
         redis_aof_endpoint.as_deref(),
+        redis_aof_pid,
+        redis_aof_agent_endpoint.as_deref(),
+    )?;
+    validate_external_data_dir(
+        "redis-aof",
+        redis_aof_agent_endpoint
+            .is_none()
+            .then_some(redis_aof_endpoint.as_deref())
+            .flatten(),
         redis_aof_data_dir.as_deref(),
     )?;
-    validate_external_monitor("valkey", valkey_endpoint.as_deref(), valkey_pid)?;
-    validate_external_monitor("dragonfly", dragonfly_endpoint.as_deref(), dragonfly_pid)?;
+    validate_external_monitor(
+        "valkey",
+        valkey_endpoint.as_deref(),
+        valkey_pid,
+        valkey_agent_endpoint.as_deref(),
+    )?;
+    validate_external_monitor(
+        "dragonfly",
+        dragonfly_endpoint.as_deref(),
+        dragonfly_pid,
+        dragonfly_agent_endpoint.as_deref(),
+    )?;
+    let any_metrics_agent = [
+        ultrakv_ram_agent_endpoint.as_deref(),
+        redis_agent_endpoint.as_deref(),
+        redis_aof_agent_endpoint.as_deref(),
+        valkey_agent_endpoint.as_deref(),
+        dragonfly_agent_endpoint.as_deref(),
+    ]
+    .into_iter()
+    .any(|endpoint| endpoint.is_some());
+    if metrics_agent_request_timeout_ms == 0 {
+        bail!("ULTRA_KV_BENCH_METRICS_AGENT_REQUEST_TIMEOUT_MS must be > 0");
+    }
+    if any_metrics_agent && metrics_agent_token.is_none() {
+        bail!("ULTRA_KV_BENCH_METRICS_AGENT_TOKEN is required for remote metrics agents");
+    }
 
     Ok(BenchmarkConfig {
         engines,
@@ -385,6 +495,7 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
         perf_l2_references_event,
         perf_l2_misses_event,
         data_root,
+        ultrakv_ram_endpoint,
         redis_endpoint,
         redis_pid,
         redis_aof_endpoint,
@@ -394,6 +505,15 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
         valkey_pid,
         dragonfly_endpoint,
         dragonfly_pid,
+        metrics_agents: BenchmarkMetricsAgents {
+            ultrakv_ram_endpoint: ultrakv_ram_agent_endpoint,
+            redis_memory_endpoint: redis_agent_endpoint,
+            redis_aof_endpoint: redis_aof_agent_endpoint,
+            valkey_endpoint: valkey_agent_endpoint,
+            dragonfly_endpoint: dragonfly_agent_endpoint,
+            request_timeout_ms: metrics_agent_request_timeout_ms,
+            token: metrics_agent_token,
+        },
         output_dir,
     })
 }
@@ -450,10 +570,23 @@ fn validate_perf_event_pair(references: Option<&str>, misses: Option<&str>) -> R
     Ok(())
 }
 
-fn validate_external_monitor(engine: &str, endpoint: Option<&str>, pid: Option<u32>) -> Result<()> {
-    match (endpoint, pid) {
-        (Some(_), None) => bail!("--{engine}-pid is required with --{engine}-endpoint"),
-        (None, Some(_)) => bail!("--{engine}-endpoint is required with --{engine}-pid"),
+fn validate_external_monitor(
+    engine: &str,
+    endpoint: Option<&str>,
+    pid: Option<u32>,
+    agent_endpoint: Option<&str>,
+) -> Result<()> {
+    if pid.is_some() && agent_endpoint.is_some() {
+        bail!("--{engine}-pid and --{engine}-metrics-agent-endpoint are mutually exclusive");
+    }
+    match (endpoint, pid, agent_endpoint) {
+        (Some(_), None, None) => bail!(
+            "--{engine}-pid or --{engine}-metrics-agent-endpoint is required with --{engine}-endpoint"
+        ),
+        (None, Some(_), _) => bail!("--{engine}-endpoint is required with --{engine}-pid"),
+        (None, _, Some(_)) => {
+            bail!("--{engine}-endpoint is required with --{engine}-metrics-agent-endpoint")
+        }
         _ => Ok(()),
     }
 }
@@ -589,15 +722,21 @@ pub fn print_help() {
 --engine-cpuset <list>        optional engine CPU set, e.g. 4-7\n\
 --hardware-counters <mode>   off, auto, or required (env: ULTRA_KV_BENCH_PERF_MODE)\n\
 --data-root <dir>             working data root (env: ULTRA_KV_BENCH_TMPDIR)\n\
+--ultrakv-ram-endpoint <host:port> use an already running remote HOT server\n\
+--ultrakv-ram-metrics-agent-endpoint <host:port> metrics agent for remote HOT\n\
 --redis-endpoint <host:port>  override ULTRA_KV_BENCH_REDIS_ENDPOINT\n\
 --redis-pid <u32>             host PID monitored for external redis\n\
+--redis-metrics-agent-endpoint <host:port> remote metrics agent instead of local PID\n\
 --redis-aof-endpoint <host:port> override ULTRA_KV_BENCH_REDIS_AOF_ENDPOINT\n\
 --redis-aof-pid <u32>         host PID monitored for external redis-aof\n\
+--redis-aof-metrics-agent-endpoint <host:port> remote metrics agent for redis-aof\n\
 --redis-aof-data-dir <dir>    host persistence path used to monitor Redis AOF disk I/O\n\
 --valkey-endpoint <host:port> override ULTRA_KV_BENCH_VALKEY_ENDPOINT\n\
 --valkey-pid <u32>            host PID monitored for external valkey\n\
+--valkey-metrics-agent-endpoint <host:port> remote metrics agent for valkey\n\
 --dragonfly-endpoint <host:port> override ULTRA_KV_BENCH_DRAGONFLY_ENDPOINT\n\
 --dragonfly-pid <u32>         host PID monitored for external dragonfly\n\
+--dragonfly-metrics-agent-endpoint <host:port> remote metrics agent for dragonfly\n\
 --output <dir>                default: reports"
     );
 }
@@ -763,19 +902,34 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("--redis-pid is required with --redis-endpoint")
+                .contains("--redis-pid or --redis-metrics-agent-endpoint is required")
         );
     }
 
     #[test]
     fn rejects_external_pid_without_any_resolved_endpoint() {
-        let error = validate_external_monitor("redis", None, Some(7))
+        let error = validate_external_monitor("redis", None, Some(7), None)
             .expect_err("PID without endpoint must fail");
 
         assert!(
             error
                 .to_string()
                 .contains("--redis-endpoint is required with --redis-pid")
+        );
+        assert!(
+            validate_external_monitor("redis", Some("10.0.0.2:6379"), None, Some("10.0.0.2:6410"),)
+                .is_ok()
+        );
+        assert!(
+            validate_external_monitor(
+                "redis",
+                Some("10.0.0.2:6379"),
+                Some(7),
+                Some("10.0.0.2:6410"),
+            )
+            .expect_err("local PID and remote agent must not be mixed")
+            .to_string()
+            .contains("mutually exclusive")
         );
     }
 

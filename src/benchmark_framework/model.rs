@@ -242,6 +242,8 @@ pub struct BenchmarkConfig {
     #[serde(default)]
     pub data_root: String,
     #[serde(default)]
+    pub ultrakv_ram_endpoint: Option<String>,
+    #[serde(default)]
     pub redis_endpoint: Option<String>,
     #[serde(default)]
     pub redis_pid: Option<u32>,
@@ -259,7 +261,45 @@ pub struct BenchmarkConfig {
     pub dragonfly_endpoint: Option<String>,
     #[serde(default)]
     pub dragonfly_pid: Option<u32>,
+    #[serde(default)]
+    pub metrics_agents: BenchmarkMetricsAgents,
     pub output_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkMetricsAgents {
+    #[serde(default)]
+    pub ultrakv_ram_endpoint: Option<String>,
+    #[serde(default)]
+    pub redis_memory_endpoint: Option<String>,
+    #[serde(default)]
+    pub redis_aof_endpoint: Option<String>,
+    #[serde(default)]
+    pub valkey_endpoint: Option<String>,
+    #[serde(default)]
+    pub dragonfly_endpoint: Option<String>,
+    #[serde(default = "default_metrics_agent_request_timeout_ms")]
+    pub request_timeout_ms: u64,
+    #[serde(skip)]
+    pub token: Option<String>,
+}
+
+impl Default for BenchmarkMetricsAgents {
+    fn default() -> Self {
+        Self {
+            ultrakv_ram_endpoint: None,
+            redis_memory_endpoint: None,
+            redis_aof_endpoint: None,
+            valkey_endpoint: None,
+            dragonfly_endpoint: None,
+            request_timeout_ms: default_metrics_agent_request_timeout_ms(),
+            token: None,
+        }
+    }
+}
+
+const fn default_metrics_agent_request_timeout_ms() -> u64 {
+    10_000
 }
 
 const fn default_pipeline_depth() -> usize {
@@ -630,7 +670,10 @@ mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
     use std::collections::HashSet;
 
-    use super::{EngineKind, HardwareCounterMode, HardwareCounterStatus, ScenarioKind};
+    use super::{
+        BenchmarkMetricsAgents, EngineKind, HardwareCounterMode, HardwareCounterStatus,
+        ScenarioKind,
+    };
 
     #[test]
     fn hardware_counter_modes_and_status_names_are_stable() {
@@ -706,5 +749,18 @@ mod tests {
         assert_eq!(names.len(), engines.len());
         assert!(ids.iter().all(|id| !id.is_empty()));
         assert!(names.iter().all(|name| !name.is_empty()));
+    }
+
+    #[test]
+    fn metrics_agent_token_is_never_serialized_into_reports() {
+        let agents = BenchmarkMetricsAgents {
+            ultrakv_ram_endpoint: Some("10.0.0.1:6410".to_string()),
+            token: Some("secret-that-must-never-reach-a-report".to_string()),
+            ..BenchmarkMetricsAgents::default()
+        };
+        let encoded = serde_json::to_string(&agents).expect("serialize agent configuration");
+        assert!(encoded.contains("10.0.0.1:6410"));
+        assert!(!encoded.contains("secret-that-must-never-reach-a-report"));
+        assert!(!encoded.contains("token"));
     }
 }

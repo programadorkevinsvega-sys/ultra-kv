@@ -268,6 +268,7 @@ pub fn write_html(report: &BenchmarkReport, path: &Path) -> Result<()> {
     <p>Machine: {} / {} physical cores / {} logical CPUs / SMT {} / {:.2} GB RAM / {}</p>
     <p>Working data root: {} | Measured devices: {}</p>
     <p>External PIDs: Redis {:?} | Valkey {:?} | Dragonfly {:?}</p>
+    <p>Remote metrics agents: UltraKV {:?} | Redis {:?} | Redis AOF {:?} | Valkey {:?} | Dragonfly {:?}</p>
   </div>
 
   <div class=\"card\">
@@ -409,6 +410,11 @@ pub fn write_html(report: &BenchmarkReport, path: &Path) -> Result<()> {
         report.config.redis_pid,
         report.config.valkey_pid,
         report.config.dragonfly_pid,
+        report.config.metrics_agents.ultrakv_ram_endpoint,
+        report.config.metrics_agents.redis_memory_endpoint,
+        report.config.metrics_agents.redis_aof_endpoint,
+        report.config.metrics_agents.valkey_endpoint,
+        report.config.metrics_agents.dragonfly_endpoint,
         rows,
         engine_versions,
         report.methodology.load_generator,

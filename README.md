@@ -517,10 +517,80 @@ por separado para evitar competencia por recursos y registre RTT, ancho de
 banda, placement y throttling de la instancia.
 
 Un runner en la VM cliente no puede leer RSS, `/proc` ni PMU de procesos que
-viven en otras VMs. Para obtener métricas completas se necesita instrumentación
-en cada VM servidor o ejecutar `perf` de forma coordinada allí. No mezcle
-contadores remotos ausentes con métricas locales como si tuvieran el mismo
-alcance.
+viven en otras VMs. UltraKV incluye el binario
+`benchmark_metrics_agent`, que se ejecuta en cada VM servidor y delimita la
+misma ventana medida para RSS, CPU, I/O, scheduler y, cuando se solicita,
+`perf`.
+
+El agente es estrictamente opt-in. Con
+`ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=false` sale sin abrir un listener ni
+crear tareas. Cuando está habilitado exige un token de al menos 32 bytes, un
+PID fijo y el nombre esperado de su ejecutable; rechaza reutilización de PID,
+sesiones simultáneas y tramas no acotadas. El token nunca se escribe en el
+reporte ni en el checkpoint. La afinidad `auto` exige que el motor excluya al
+menos un núcleo físico completo, fija el agente a la CPU reservada menos
+ocupada y vuelve a comprobar la separación durante cada solicitud.
+
+Compile los binarios en las dos VM servidor:
+
+```bash
+cargo build --release --bin ultra-kv --bin benchmark_metrics_agent
+```
+
+En cada servidor, configure el agente en `.env` y ejecútelo después de iniciar
+el motor:
+
+```dotenv
+ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=true
+ULTRA_KV_BENCH_METRICS_AGENT_BIND_ADDR=10.0.0.212:6410
+ULTRA_KV_BENCH_METRICS_AGENT_TOKEN=<secreto-aleatorio-compartido>
+ULTRA_KV_BENCH_METRICS_AGENT_TARGET_PID=<pid-host-del-motor>
+ULTRA_KV_BENCH_METRICS_AGENT_EXPECTED_EXECUTABLE=ultra-kv
+ULTRA_KV_BENCH_METRICS_AGENT_DISK_DEVICE=
+ULTRA_KV_BENCH_METRICS_AGENT_CPUSET=auto
+ULTRA_KV_BENCH_METRICS_AGENT_MAX_CONNECTIONS=16
+ULTRA_KV_BENCH_METRICS_AGENT_SESSION_TIMEOUT_SECS=120
+```
+
+```bash
+./target/release/benchmark_metrics_agent
+```
+
+`auto` no modifica silenciosamente la afinidad del motor. Reserve primero un
+núcleo físico con `taskset`, cpuset/cgroup o la configuración CPU de Docker y
+deje el proceso del agente con acceso a ese núcleo. Si no existe una CPU cuyos
+hilos hermanos estén fuera del cpuset del motor, el agente aborta. Consulte el
+runbook para seleccionar todos los hilos SMT del núcleo correcto.
+
+Para Redis dentro de Docker, `TARGET_PID` es el PID del host obtenido con
+`docker inspect -f '{{.State.Pid}}' <contenedor>` y el ejecutable esperado suele
+ser `redis-server`. En la VM cliente use los endpoints privados del motor y del
+agente; no pase `--redis-pid`:
+
+```bash
+ULTRA_KV_BENCH_TARGETED_HOT=true \
+cargo run --release -- benchmark \
+  --engines ultrakv_ram,redis_memory \
+  --scenarios get \
+  --dataset 10000000 \
+  --value-size 256 \
+  --concurrency 1,2,4,8 \
+  --pipeline-depth 16 \
+  --warmup-secs 5 \
+  --duration-secs 10 \
+  --repeats 3 \
+  --ultrakv-ram-endpoint 10.0.0.212:6380 \
+  --ultrakv-ram-metrics-agent-endpoint 10.0.0.212:6410 \
+  --redis-endpoint 10.0.0.213:6379 \
+  --redis-metrics-agent-endpoint 10.0.0.213:6410 \
+  --output reports/aws_three_vm_get
+```
+
+El token se lee de `ULTRA_KV_BENCH_METRICS_AGENT_TOKEN` en el `.env` de la VM
+cliente. El protocolo de control está autenticado pero no cifra el tráfico:
+exponga los puertos de motor y agente sólo por IP privada, limite el security
+group al origen de la VM cliente y no los publique a Internet. El runbook
+completo está en `doc/operations/benchmark-metrics-agent.md`.
 
 ## Estructura del repositorio
 
