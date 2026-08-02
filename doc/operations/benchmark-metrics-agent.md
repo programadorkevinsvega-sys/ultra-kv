@@ -79,15 +79,28 @@ Guarde el resultado solamente en `.env` de las tres VM.
 
 ## VM de UltraKV
 
-Inicie UltraKV escuchando en su IP privada, con el nucleo del agente excluido,
-y obtenga el PID desde otra sesion:
+Configure el token, bind privado y limites en `.env`. Con el lanzador combinado
+no necesita calcular el cpuset ni actualizar `TARGET_PID`: esas dos propiedades
+se resuelven en cada arranque.
+
+Inspeccione primero la decision sin iniciar procesos:
 
 ```bash
-taskset -c <cpus-del-motor> ./target/release/ultra-kv
-pgrep -n -x ultra-kv
+./scripts/run_ultrakv_with_metrics_agent.sh --dry-run
 ```
 
-Configure:
+Luego inicie HOT y el agente con un solo comando:
+
+```bash
+./scripts/run_ultrakv_with_metrics_agent.sh
+```
+
+El script selecciona el core fisico menos ocupado, restringe UltraKV al resto,
+inyecta su PID al agente, muestra ambos PID y mantiene los dos procesos unidos.
+`Ctrl+C` detiene ambos. Si cualquiera termina inesperadamente, el otro tambien
+se detiene para evitar una campaña sin medicion.
+
+La configuracion relevante es:
 
 ```dotenv
 ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=true
@@ -101,9 +114,12 @@ ULTRA_KV_BENCH_METRICS_AGENT_MAX_CONNECTIONS=16
 ULTRA_KV_BENCH_METRICS_AGENT_SESSION_TIMEOUT_SECS=120
 ```
 
-Luego ejecute:
+El valor estático de `TARGET_PID` se ignora únicamente dentro del lanzador. Para
+arranque manual, siga usando el flujo explícito:
 
 ```bash
+taskset -c <cpus-del-motor> ./target/release/ultra-kv
+# Actualice TARGET_PID con el PID anterior desde otra terminal.
 ./target/release/benchmark_metrics_agent
 ```
 

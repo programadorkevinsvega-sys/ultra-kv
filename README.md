@@ -552,15 +552,23 @@ ULTRA_KV_BENCH_METRICS_AGENT_MAX_CONNECTIONS=16
 ULTRA_KV_BENCH_METRICS_AGENT_SESSION_TIMEOUT_SECS=120
 ```
 
+La forma recomendada para UltraKV evita seleccionar CPU y actualizar PID
+manualmente. Primero inspeccione el plan y luego arranque ambos procesos:
+
 ```bash
-./target/release/benchmark_metrics_agent
+./scripts/run_ultrakv_with_metrics_agent.sh --dry-run
+./scripts/run_ultrakv_with_metrics_agent.sh
 ```
 
+El lanzador inicia HOT, reserva automáticamente el núcleo físico menos ocupado,
+inyecta el PID real al agente y detiene ambos procesos con `Ctrl+C`. El
+`TARGET_PID` de `.env` sólo se usa al ejecutar el agente de forma independiente.
+
 `auto` no modifica silenciosamente la afinidad del motor. Reserve primero un
-núcleo físico con `taskset`, cpuset/cgroup o la configuración CPU de Docker y
-deje el proceso del agente con acceso a ese núcleo. Si no existe una CPU cuyos
-hilos hermanos estén fuera del cpuset del motor, el agente aborta. Consulte el
-runbook para seleccionar todos los hilos SMT del núcleo correcto.
+núcleo físico con el lanzador, `taskset`, cpuset/cgroup o la configuración CPU
+de Docker. Si no existe una CPU cuyos hilos hermanos estén fuera del cpuset del
+motor, el agente aborta. Consulte el runbook para el procedimiento manual y la
+selección de todos los hilos SMT.
 
 Para Redis dentro de Docker, `TARGET_PID` es el PID del host obtenido con
 `docker inspect -f '{{.State.Pid}}' <contenedor>` y el ejecutable esperado suele
