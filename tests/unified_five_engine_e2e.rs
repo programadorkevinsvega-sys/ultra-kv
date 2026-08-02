@@ -91,6 +91,7 @@ fn tcp_config() -> TcpServerConfig {
         v2_pipeline_max_ops: 64,
         v2_pipeline_max_bytes: 16 * 1024 * 1024,
         v2_pipeline_max_duration: Duration::from_millis(1),
+        busy_poll_duration: Duration::ZERO,
         metrics_enabled: false,
         external_telemetry_enabled: false,
     }

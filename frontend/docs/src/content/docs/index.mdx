@@ -1,0 +1,43 @@
+---
+title: UltraKV Docs
+description: "Portal de documentación para desarrolladores de UltraKV: guías, API Reference, drivers y benchmarks."
+template: splash
+hero:
+  tagline: Motor de almacenamiento híbrido de alto rendimiento, con durabilidad por clave.
+  actions:
+    - text: Primeros pasos
+      link: /getting-started/instalacion/
+      icon: rocket
+    - text: Ver benchmarks
+      link: /benchmarks/reportes/
+      icon: star
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+UltraKV es un sistema de almacenamiento híbrido (RAM + disco) con clases de
+durabilidad por clave. Esta documentación está pensada para desarrolladores que
+quieren integrarse con UltraKV.
+
+<CardGrid stagger>
+	<Card title="Getting Started" icon="rocket">
+		Instalación, compilación desde el código fuente y configuración rápida del
+		servidor.
+	</Card>
+	<Card title="Core Concepts" icon="layers">
+		Arquitectura del motor, manejo de la concurrencia y gestión de memoria RAM.
+	</Card>
+	<Card title="API Reference" icon="document">
+		Comandos soportados (SET, GET, DEL, Pipelining) y protocolo de
+		comunicación por sockets TCP.
+	</Card>
+	<Card title="Drivers & Client Libraries" icon="puzzle">
+		Ejemplos prácticos de conexión e inserción masiva en Rust, Python,
+		Node.js/TypeScript y Go.
+	</Card>
+	<Card title="Benchmarks & Performance" icon="star">
+		Reportes de rendimiento públicos y comparativas frente a otras
+		alternativas del mercado.
+	</Card>
+</CardGrid>

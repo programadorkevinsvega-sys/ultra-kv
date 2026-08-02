@@ -41,13 +41,24 @@ async fn main_binary_prints_benchmark_help_and_exits_successfully()
     assert!(stdout.contains("benchmark framework"));
     assert!(stdout.contains("--dragonfly-endpoint"));
 
-    let invalid_affinity = Command::new(env!("CARGO_BIN_EXE_ultra-kv"))
-        .arg("benchmark")
-        .arg("--help")
-        .env("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "invalid")
-        .output()
-        .await?;
-    assert!(!invalid_affinity.status.success());
+    for (name, value) in [
+        ("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "invalid"),
+        ("ULTRA_KV_BENCH_GENERATOR_GLOBAL_QUEUE_INTERVAL", "invalid"),
+        ("ULTRA_KV_BENCH_GENERATOR_GLOBAL_QUEUE_INTERVAL", "0"),
+        ("ULTRA_KV_BENCH_GENERATOR_EVENT_INTERVAL", "invalid"),
+        ("ULTRA_KV_BENCH_GENERATOR_EVENT_INTERVAL", "0"),
+    ] {
+        let invalid = Command::new(env!("CARGO_BIN_EXE_ultra-kv"))
+            .arg("benchmark")
+            .arg("--help")
+            .env(name, value)
+            .output()
+            .await?;
+        assert!(
+            !invalid.status.success(),
+            "{name}={value:?} was unexpectedly accepted"
+        );
+    }
     Ok(())
 }
 
@@ -76,6 +87,10 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
         ("ULTRA_KV_RUNTIME_WORKER_THREADS", "0"),
         ("ULTRA_KV_RUNTIME_WORKER_THREADS", "1025"),
         ("ULTRA_KV_RUNTIME_WORKER_AFFINITY", "invalid"),
+        ("ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL", "invalid"),
+        ("ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL", "0"),
+        ("ULTRA_KV_RUNTIME_EVENT_INTERVAL", "invalid"),
+        ("ULTRA_KV_RUNTIME_EVENT_INTERVAL", "0"),
         ("ULTRA_KV_SWEEP_INTERVAL_MS", "x"),
         ("ULTRA_KV_SWEEP_INTERVAL_MS", "0"),
         ("ULTRA_KV_SWEEP_CHUNK_SIZE", "x"),
@@ -94,6 +109,8 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
         ("ULTRA_KV_TCP_IDLE_TIMEOUT_MS", "0"),
         ("ULTRA_KV_TCP_IO_TIMEOUT_MS", "x"),
         ("ULTRA_KV_TCP_IO_TIMEOUT_MS", "0"),
+        ("ULTRA_KV_TCP_BUSY_POLL_MICROS", "invalid"),
+        ("ULTRA_KV_TCP_BUSY_POLL_MICROS", "1000001"),
         ("ULTRA_KV_SHUTDOWN_GRACE_MS", "x"),
         ("ULTRA_KV_SHUTDOWN_GRACE_MS", "0"),
         ("ULTRA_KV_CACHE_MAX_ENTRIES", "x"),

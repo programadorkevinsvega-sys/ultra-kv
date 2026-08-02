@@ -1282,7 +1282,9 @@ fn benchmark_methodology(
             "generator requested={}; engine requested={}; observed per-run Cpus_allowed_list is \
              recorded for both processes; Docker benchmark quota BENCH_CPU_LIMIT={}; Docker \
              cpuset BENCH_ENGINE_CPUSET={}; Tokio runtime workers={}; engine worker affinity={}; \
-             generator worker affinity={}",
+             generator worker affinity={}; engine global queue interval={}; engine event \
+             interval={}; generator global queue interval={}; generator event interval={}; \
+             UltraKV TCP busy poll us={}",
             config.generator_cpuset.as_deref().unwrap_or("unrestricted"),
             config.engine_cpuset.as_deref().unwrap_or("unrestricted"),
             environment_value("BENCH_CPU_LIMIT", "unspecified"),
@@ -1290,6 +1292,11 @@ fn benchmark_methodology(
             environment_value("ULTRA_KV_RUNTIME_WORKER_THREADS", "auto"),
             environment_value("ULTRA_KV_RUNTIME_WORKER_AFFINITY", "none"),
             environment_value("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "none"),
+            environment_value("ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL", "auto"),
+            environment_value("ULTRA_KV_RUNTIME_EVENT_INTERVAL", "auto"),
+            environment_value("ULTRA_KV_BENCH_GENERATOR_GLOBAL_QUEUE_INTERVAL", "auto"),
+            environment_value("ULTRA_KV_BENCH_GENERATOR_EVENT_INTERVAL", "auto"),
+            environment_value("ULTRA_KV_TCP_BUSY_POLL_MICROS", "0"),
         ),
         hardware_counters: format!(
             "mode={}; perf stat events are enabled and disabled through an acknowledged control \

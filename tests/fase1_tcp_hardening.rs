@@ -53,6 +53,7 @@ impl RunningServer {
             tcp_v2_pipeline_max_ops: tcp.v2_pipeline_max_ops,
             tcp_v2_pipeline_max_bytes: tcp.v2_pipeline_max_bytes,
             tcp_v2_pipeline_max_micros: tcp.v2_pipeline_max_duration.as_micros() as u64,
+            tcp_busy_poll_micros: tcp.busy_poll_duration.as_micros() as u64,
             cache_max_entries: 4_096,
             cache_memory_limit_bytes: u64::MAX,
             cache_eviction_batch_size: 32,
@@ -155,6 +156,7 @@ fn tcp_config() -> TcpServerConfig {
         v2_pipeline_max_ops: 64,
         v2_pipeline_max_bytes: 16 * 1024 * 1024,
         v2_pipeline_max_duration: Duration::from_millis(1),
+        busy_poll_duration: Duration::ZERO,
         metrics_enabled: true,
         external_telemetry_enabled: false,
     }

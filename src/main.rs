@@ -12,8 +12,8 @@ use ultra_kv::BitcaskEngineDurability;
 use ultra_kv::benchmark_framework::run_cache_path_diagnostic;
 use ultra_kv::benchmark_framework::run_cli as run_benchmark_cli;
 use ultra_kv::bootstrap::config::{
-    HotServerConfig, RuntimeEngine, RuntimeGlobalQueueInterval, RuntimeWorkerAffinity,
-    RuntimeWorkerThreads, ServerConfig,
+    HotServerConfig, RuntimeEngine, RuntimeEventInterval, RuntimeGlobalQueueInterval,
+    RuntimeWorkerAffinity, RuntimeWorkerThreads, ServerConfig,
 };
 use ultra_kv::bootstrap::telemetry::{TelemetryConfig, TelemetryRuntime};
 use ultra_kv::bootstrap::wiring::{
@@ -119,19 +119,22 @@ fn multithread_runtime() -> KvResult<tokio::runtime::Runtime> {
     build_multithread_runtime(
         RuntimeWorkerAffinity::from_env()?,
         RuntimeGlobalQueueInterval::from_env()?,
+        RuntimeEventInterval::from_env()?,
     )
 }
 
 fn benchmark_runtime() -> KvResult<tokio::runtime::Runtime> {
     build_multithread_runtime(
         RuntimeWorkerAffinity::from_benchmark_generator_env()?,
-        RuntimeGlobalQueueInterval::from_env()?,
+        RuntimeGlobalQueueInterval::from_benchmark_generator_env()?,
+        RuntimeEventInterval::from_benchmark_generator_env()?,
     )
 }
 
 fn build_multithread_runtime(
     affinity: RuntimeWorkerAffinity,
     global_queue_interval: RuntimeGlobalQueueInterval,
+    event_interval: RuntimeEventInterval,
 ) -> KvResult<tokio::runtime::Runtime> {
     let worker_threads = RuntimeWorkerThreads::from_env()?.resolve();
     let worker_cpus = Arc::new(affinity.resolve(worker_threads)?);
@@ -141,6 +144,9 @@ fn build_multithread_runtime(
     builder.worker_threads(worker_threads).enable_all();
     if let RuntimeGlobalQueueInterval::Exact(interval) = global_queue_interval {
         builder.global_queue_interval(interval);
+    }
+    if let RuntimeEventInterval::Exact(interval) = event_interval {
+        builder.event_interval(interval);
     }
     if !worker_cpus.is_empty() {
         let callback_cpus = Arc::clone(&worker_cpus);
@@ -213,6 +219,7 @@ async fn run_hot_runtime() -> Result<(), Box<dyn std::error::Error>> {
         v2_pipeline_max_ops: config.tcp_v2_pipeline_max_ops,
         v2_pipeline_max_bytes: config.tcp_v2_pipeline_max_bytes,
         v2_pipeline_max_duration: Duration::from_micros(config.tcp_v2_pipeline_max_micros),
+        busy_poll_duration: Duration::from_micros(config.tcp_busy_poll_micros),
         metrics_enabled: config.metrics_enabled,
         external_telemetry_enabled,
     };
@@ -515,6 +522,7 @@ fn tcp_config(config: &ServerConfig, external_telemetry_enabled: bool) -> TcpSer
         v2_pipeline_max_ops: config.tcp_v2_pipeline_max_ops,
         v2_pipeline_max_bytes: config.tcp_v2_pipeline_max_bytes,
         v2_pipeline_max_duration: Duration::from_micros(config.tcp_v2_pipeline_max_micros),
+        busy_poll_duration: Duration::from_micros(config.tcp_busy_poll_micros),
         metrics_enabled: config.metrics_enabled,
         external_telemetry_enabled,
     }
@@ -530,6 +538,7 @@ fn hot_tcp_config(config: &HotServerConfig, external_telemetry_enabled: bool) ->
         v2_pipeline_max_ops: config.tcp_v2_pipeline_max_ops,
         v2_pipeline_max_bytes: config.tcp_v2_pipeline_max_bytes,
         v2_pipeline_max_duration: Duration::from_micros(config.tcp_v2_pipeline_max_micros),
+        busy_poll_duration: Duration::from_micros(config.tcp_busy_poll_micros),
         metrics_enabled: config.metrics_enabled,
         external_telemetry_enabled,
     }
@@ -675,18 +684,21 @@ async fn shutdown_signal() -> std::io::Result<()> {
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
 
+    use super::{
+        build_multithread_runtime, finish_runtime_results, report_shutdown_complete,
+        report_shutdown_signal, runtime_for_engine,
+    };
     #[cfg(unix)]
     use super::{
         ctrl_c_result, require_signal_listener, select_shutdown, sigterm_result,
         wait_for_unix_shutdown,
     };
-    use super::{
-        finish_runtime_results, report_shutdown_complete, report_shutdown_signal,
-        runtime_for_engine,
-    };
     use tokio::runtime::RuntimeFlavor;
     use ultra_kv::KvError;
     use ultra_kv::RuntimeEngine;
+    use ultra_kv::bootstrap::config::{
+        RuntimeEventInterval, RuntimeGlobalQueueInterval, RuntimeWorkerAffinity,
+    };
 
     #[tokio::test]
     async fn shutdown_signal_results_are_reported_without_changing_shutdown_progress() {
@@ -788,5 +800,16 @@ mod tests {
                 RuntimeFlavor::MultiThread
             );
         }
+
+        let tuned = build_multithread_runtime(
+            RuntimeWorkerAffinity::None,
+            RuntimeGlobalQueueInterval::Exact(31),
+            RuntimeEventInterval::Exact(15),
+        )
+        .expect("explicit Tokio polling intervals");
+        assert_eq!(
+            tuned.block_on(async { tokio::runtime::Handle::current().runtime_flavor() }),
+            RuntimeFlavor::MultiThread
+        );
     }
 }

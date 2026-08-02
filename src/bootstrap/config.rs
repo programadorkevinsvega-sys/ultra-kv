@@ -19,6 +19,7 @@ use crate::shared::cpu::{
 };
 use crate::shared::environment::load_dotenv;
 use crate::shared::error::{KvError, KvResult};
+use crate::shared::network::TCP_BUSY_POLL_MAX_MICROS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeEngine {
@@ -40,6 +41,12 @@ pub enum RuntimeWorkerThreads {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeGlobalQueueInterval {
+    Auto,
+    Exact(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeEventInterval {
     Auto,
     Exact(u32),
 }
@@ -169,13 +176,21 @@ impl RuntimeWorkerThreads {
 
 impl RuntimeGlobalQueueInterval {
     pub fn from_env() -> KvResult<Self> {
+        Self::from_env_key("ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL")
+    }
+
+    pub fn from_benchmark_generator_env() -> KvResult<Self> {
+        Self::from_env_key("ULTRA_KV_BENCH_GENERATOR_GLOBAL_QUEUE_INTERVAL")
+    }
+
+    fn from_env_key(key: &'static str) -> KvResult<Self> {
         load_dotenv()?;
-        let value = match env::var("ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL") {
+        let value = match env::var(key) {
             Ok(value) => value,
             Err(env::VarError::NotPresent) => String::from("auto"),
             Err(env::VarError::NotUnicode(_)) => {
                 return Err(KvError::InvalidConfig(
-                    "ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL must be valid UTF-8",
+                    "runtime global-queue interval must be valid UTF-8",
                 ));
             }
         };
@@ -194,6 +209,45 @@ impl RuntimeGlobalQueueInterval {
         if interval == 0 {
             return Err(KvError::InvalidConfig(
                 "ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL must be greater than zero",
+            ));
+        }
+        Ok(Self::Exact(interval))
+    }
+}
+
+impl RuntimeEventInterval {
+    pub fn from_env() -> KvResult<Self> {
+        Self::from_env_key("ULTRA_KV_RUNTIME_EVENT_INTERVAL")
+    }
+
+    pub fn from_benchmark_generator_env() -> KvResult<Self> {
+        Self::from_env_key("ULTRA_KV_BENCH_GENERATOR_EVENT_INTERVAL")
+    }
+
+    fn from_env_key(key: &'static str) -> KvResult<Self> {
+        load_dotenv()?;
+        let value = match env::var(key) {
+            Ok(value) => value,
+            Err(env::VarError::NotPresent) => String::from("auto"),
+            Err(env::VarError::NotUnicode(_)) => {
+                return Err(KvError::InvalidConfig(
+                    "runtime event interval must be valid UTF-8",
+                ));
+            }
+        };
+        Self::parse(&value)
+    }
+
+    pub fn parse(value: &str) -> KvResult<Self> {
+        if value.trim().eq_ignore_ascii_case("auto") {
+            return Ok(Self::Auto);
+        }
+        let interval = value.trim().parse::<u32>().map_err(|_| {
+            KvError::InvalidConfig("ULTRA_KV_RUNTIME_EVENT_INTERVAL must be auto or a positive u32")
+        })?;
+        if interval == 0 {
+            return Err(KvError::InvalidConfig(
+                "ULTRA_KV_RUNTIME_EVENT_INTERVAL must be greater than zero",
             ));
         }
         Ok(Self::Exact(interval))
@@ -240,6 +294,7 @@ pub struct HotServerConfig {
     pub tcp_v2_pipeline_max_ops: usize,
     pub tcp_v2_pipeline_max_bytes: usize,
     pub tcp_v2_pipeline_max_micros: u64,
+    pub tcp_busy_poll_micros: u64,
     pub cache_max_entries: usize,
     pub cache_memory_limit_bytes: u64,
     pub metrics_enabled: bool,
@@ -292,6 +347,10 @@ impl HotServerConfig {
             tcp_v2_pipeline_max_micros: required_env_parse(
                 "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS",
                 "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS must be u64",
+            )?,
+            tcp_busy_poll_micros: required_env_parse(
+                "ULTRA_KV_TCP_BUSY_POLL_MICROS",
+                "ULTRA_KV_TCP_BUSY_POLL_MICROS must be u64",
             )?,
             cache_max_entries: required_entry_limit("ULTRA_KV_CACHE_MAX_ENTRIES")?,
             cache_memory_limit_bytes: detect_memory_capacity(memory_limit, memory_reserve_bytes)?
@@ -348,6 +407,7 @@ impl HotServerConfig {
             self.tcp_v2_pipeline_max_bytes,
             self.tcp_v2_pipeline_max_micros,
         )?;
+        validate_tcp_busy_poll(self.tcp_busy_poll_micros)?;
         if self.tcp_max_frame_bytes == 0 || self.tcp_max_frame_bytes > MAX_PROTOCOL_FRAME_BYTES {
             return Err(KvError::InvalidConfig(
                 "HOT TCP frame size exceeds protocol bounds",
@@ -385,6 +445,7 @@ pub struct ServerConfig {
     pub tcp_v2_pipeline_max_ops: usize,
     pub tcp_v2_pipeline_max_bytes: usize,
     pub tcp_v2_pipeline_max_micros: u64,
+    pub tcp_busy_poll_micros: u64,
     pub cache_max_entries: usize,
     pub cache_memory_limit_bytes: u64,
     pub cache_eviction_batch_size: usize,
@@ -554,6 +615,10 @@ impl ServerConfig {
             "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS",
             "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS must be u64",
         )?;
+        let tcp_busy_poll_micros = required_env_parse(
+            "ULTRA_KV_TCP_BUSY_POLL_MICROS",
+            "ULTRA_KV_TCP_BUSY_POLL_MICROS must be u64",
+        )?;
         if tcp_v2_pipeline_max_ops == 0
             || tcp_v2_pipeline_max_bytes == 0
             || tcp_v2_pipeline_max_micros == 0
@@ -562,6 +627,7 @@ impl ServerConfig {
                 "v2 pipeline limits must be greater than zero",
             ));
         }
+        validate_tcp_busy_poll(tcp_busy_poll_micros)?;
         let cache_max_entries = required_entry_limit("ULTRA_KV_CACHE_MAX_ENTRIES")?;
         if cache_max_entries == 0 {
             return Err(KvError::InvalidConfig(
@@ -762,6 +828,7 @@ impl ServerConfig {
             tcp_v2_pipeline_max_ops,
             tcp_v2_pipeline_max_bytes,
             tcp_v2_pipeline_max_micros,
+            tcp_busy_poll_micros,
             cache_max_entries,
             cache_memory_limit_bytes,
             cache_eviction_batch_size,
@@ -833,6 +900,7 @@ impl ServerConfig {
             self.tcp_v2_pipeline_max_bytes,
             self.tcp_v2_pipeline_max_micros,
         )?;
+        validate_tcp_busy_poll(self.tcp_busy_poll_micros)?;
         if self.cache_max_entries == 0
             || self.cache_memory_limit_bytes == 0
             || self.cache_eviction_batch_size == 0
@@ -963,13 +1031,28 @@ fn validate_v2_pipeline_limits(
     Ok(())
 }
 
+fn validate_tcp_busy_poll(micros: u64) -> KvResult<()> {
+    if micros > TCP_BUSY_POLL_MAX_MICROS {
+        return Err(KvError::InvalidConfig(
+            "TCP busy-poll duration must not exceed 1000000 microseconds",
+        ));
+    }
+    #[cfg(not(target_os = "linux"))]
+    if micros != 0 {
+        return Err(KvError::InvalidConfig(
+            "TCP busy polling is supported only on Linux",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
 
     use super::{
-        HotServerConfig, RuntimeEngine, RuntimeGlobalQueueInterval, RuntimeWorkerAffinity,
-        RuntimeWorkerThreads,
+        HotServerConfig, RuntimeEngine, RuntimeEventInterval, RuntimeGlobalQueueInterval,
+        RuntimeWorkerAffinity, RuntimeWorkerThreads, TCP_BUSY_POLL_MAX_MICROS,
     };
     use crate::infrastructure::protocol::{
         MAX_PROTOCOL_FRAME_BYTES, V2_MAX_PIPELINE_BYTES, V2_MAX_PIPELINE_OPS,
@@ -991,6 +1074,7 @@ mod tests {
             tcp_v2_pipeline_max_ops: 64,
             tcp_v2_pipeline_max_bytes: 16 * 1024 * 1024,
             tcp_v2_pipeline_max_micros: 1_000,
+            tcp_busy_poll_micros: 0,
             cache_max_entries: 1_024,
             cache_memory_limit_bytes: 1024 * 1024,
             metrics_enabled: false,
@@ -1065,6 +1149,16 @@ mod tests {
         );
         assert!(RuntimeGlobalQueueInterval::parse("0").is_err());
         assert!(RuntimeGlobalQueueInterval::parse("invalid").is_err());
+        assert_eq!(
+            RuntimeEventInterval::parse(" auto ").expect("automatic event interval"),
+            RuntimeEventInterval::Auto
+        );
+        assert_eq!(
+            RuntimeEventInterval::parse("61").expect("exact event interval"),
+            RuntimeEventInterval::Exact(61)
+        );
+        assert!(RuntimeEventInterval::parse("0").is_err());
+        assert!(RuntimeEventInterval::parse("invalid").is_err());
     }
 
     #[test]
@@ -1175,6 +1269,10 @@ mod tests {
             },
             HotServerConfig {
                 tcp_v2_pipeline_max_micros: valid.tcp_io_timeout_ms * 1_000 + 1,
+                ..valid.clone()
+            },
+            HotServerConfig {
+                tcp_busy_poll_micros: TCP_BUSY_POLL_MAX_MICROS + 1,
                 ..valid.clone()
             },
             HotServerConfig {

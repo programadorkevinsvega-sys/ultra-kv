@@ -261,10 +261,10 @@ No duplique sus valores como defaults ocultos en scripts o servicios.
 
 | Área | Variables |
 |---|---|
-| Runtime | `ULTRA_KV_ENGINE`, `ULTRA_KV_RUNTIME_WORKER_THREADS`, `ULTRA_KV_RUNTIME_WORKER_AFFINITY`, `ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL` |
+| Runtime | `ULTRA_KV_ENGINE`, `ULTRA_KV_RUNTIME_WORKER_THREADS`, `ULTRA_KV_RUNTIME_WORKER_AFFINITY`, `ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL`, `ULTRA_KV_RUNTIME_EVENT_INTERVAL` |
 | Endpoints | `ULTRA_KV_HOT_ENDPOINT`, `ULTRA_KV_SHARED_NOTHING_ENDPOINTS`, `ULTRA_KV_WARM_ENDPOINT`, `ULTRA_KV_COLD_ENDPOINT`, `ULTRA_KV_PERSISTENT_ENDPOINT`, `ULTRA_KV_UNIFIED_ENDPOINT` |
 | SDK y gateway | `ULTRA_KV_SDK_ROUTING_MODE`, `ULTRA_KV_SDK_POOL_SIZE_PER_TARGET`, `ULTRA_KV_GATEWAY_POOL_SIZE_PER_TARGET` y sus timeouts |
-| Límites TCP | `ULTRA_KV_TCP_MAX_CONNECTIONS`, `ULTRA_KV_TCP_MAX_FRAME_BYTES`, timeouts y límites de pipeline v2 |
+| Límites TCP | `ULTRA_KV_TCP_MAX_CONNECTIONS`, `ULTRA_KV_TCP_MAX_FRAME_BYTES`, timeouts, límites de pipeline v2 y `ULTRA_KV_TCP_BUSY_POLL_MICROS` |
 | Memoria | `ULTRA_KV_MEMORY_LIMIT`, `ULTRA_KV_MEMORY_RESERVE`, `ULTRA_KV_CACHE_MAX_ENTRIES` |
 | WARM | capacidad de cola, workers, timeout de admisión, retries y límites de batching WAL |
 | Bitcask | tamaño de segmento, compactación, pools de lectura y política de sincronización |
@@ -290,9 +290,21 @@ acotados por el presupuesto lógico del proceso o cgroup. `logical` usa todos
 los CPUs lógicos disponibles y un entero fija una cantidad explícita.
 
 La afinidad acepta `none`, `physical`, `logical` o un cpuset como `0,2-3`. La
-afinidad del generador de benchmark es independiente. Cualquier cambio de
-workers, afinidad o scheduler debe evaluarse como un cambio de rendimiento y
-acompañarse de pruebas de corrección y comparación de recursos.
+afinidad y los intervalos de scheduler del generador de benchmark son
+independientes mediante las variables `ULTRA_KV_BENCH_GENERATOR_*`. Cualquier
+cambio de workers, afinidad o scheduler debe evaluarse como un cambio de
+rendimiento y acompañarse de pruebas de corrección y comparación de recursos.
+
+`ULTRA_KV_RUNTIME_EVENT_INTERVAL=auto` conserva la cadencia del reactor Tokio.
+Un entero positivo cambia cuántos ticks del scheduler pueden pasar antes de
+consultar I/O y timers. `ULTRA_KV_TCP_BUSY_POLL_MICROS=0` mantiene desactivado
+`SO_BUSY_POLL`; en Linux puede probarse un presupuesto pequeño como 25 o 50 us.
+El valor no nulo debe coincidir con `net.core.busy_poll`, porque Tokio espera
+I/O mediante `epoll`. Busy polling consume CPU cuando no hay trabajo y nunca
+debe activarse sin una comparación que incluya throughput, p99, ops/core y
+cambios de contexto.
+El procedimiento y los criterios de aceptación están en [Ajuste del scheduler
+y TCP de HOT](doc/operations/hot-scheduler-tuning.md).
 
 ## Almacenamiento
 

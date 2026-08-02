@@ -394,6 +394,7 @@ async fn coordinated_app_shutdown_flushes_eventual_batch() -> Result<(), Box<dyn
         tcp_v2_pipeline_max_ops: 64,
         tcp_v2_pipeline_max_bytes: 16 * 1024 * 1024,
         tcp_v2_pipeline_max_micros: 1_000,
+        tcp_busy_poll_micros: 0,
         cache_max_entries: 128,
         cache_memory_limit_bytes: u64::MAX,
         cache_eviction_batch_size: 8,

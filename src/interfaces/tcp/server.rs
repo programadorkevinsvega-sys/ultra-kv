@@ -3,6 +3,8 @@ use std::future::Future;
 use std::io;
 use std::mem::size_of;
 use std::net::SocketAddr;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,6 +40,10 @@ use crate::shared::atomic::AlignedAtomicU64;
 use crate::shared::engine_target::EngineTarget;
 use crate::shared::error::KvError;
 use crate::shared::metrics::{AtomicHistogram, PercentileSnapshot};
+use crate::shared::network::TCP_BUSY_POLL_MAX_MICROS;
+
+#[cfg(target_os = "linux")]
+const LINUX_BUSY_POLL_SYSCTL: &str = "/proc/sys/net/core/busy_poll";
 
 pub const TCP_OPERATIONS: [&str; 8] = [
     "ping",
@@ -53,7 +59,6 @@ pub const TCP_REQUEST_DURATION_BUCKETS_SECONDS: [f64; 14] = [
     0.000_05, 0.000_1, 0.000_25, 0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
     1.0,
 ];
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TcpProtocolMode {
     #[default]
@@ -73,6 +78,7 @@ pub struct TcpServerConfig {
     pub v2_pipeline_max_ops: usize,
     pub v2_pipeline_max_bytes: usize,
     pub v2_pipeline_max_duration: Duration,
+    pub busy_poll_duration: Duration,
     pub metrics_enabled: bool,
     pub external_telemetry_enabled: bool,
 }
@@ -88,6 +94,7 @@ impl Default for TcpServerConfig {
             v2_pipeline_max_ops: 64,
             v2_pipeline_max_bytes: 16 * 1024 * 1024,
             v2_pipeline_max_duration: Duration::from_millis(1),
+            busy_poll_duration: Duration::ZERO,
             metrics_enabled: false,
             external_telemetry_enabled: false,
         }
@@ -150,6 +157,19 @@ impl TcpServerConfig {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "v2_pipeline_max_duration must be positive and not exceed io_timeout",
+            ));
+        }
+        if self.busy_poll_duration > Duration::from_micros(TCP_BUSY_POLL_MAX_MICROS) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "busy_poll_duration must not exceed 1000000 microseconds",
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        if !self.busy_poll_duration.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "TCP busy polling is supported only on Linux",
             ));
         }
         Ok(self)
@@ -582,7 +602,10 @@ where
         protocol_mode: TcpProtocolMode,
     ) -> io::Result<Self> {
         let config = config.validate()?;
+        #[cfg(target_os = "linux")]
+        validate_linux_busy_poll_host(config.busy_poll_duration)?;
         let listener = TcpListener::bind(addr).await?;
+        configure_busy_poll(&listener, config.busy_poll_duration)?;
         let metrics = config
             .metrics_enabled
             .then(|| Arc::new(TcpServerMetrics::new()));
@@ -634,6 +657,7 @@ where
             max_frame_bytes = self.config.max_frame_bytes,
             metrics_enabled = self.config.metrics_enabled,
             external_telemetry_enabled = self.config.external_telemetry_enabled,
+            busy_poll_micros = self.config.busy_poll_duration.as_micros(),
             protocol_mode = ?self.protocol_mode,
             "ultra-kv tcp server listening"
         );
@@ -767,10 +791,92 @@ async fn run_connection<E>(
 where
     E: KvEngine + Send + 'static,
 {
-    let setup_result = stream.set_nodelay(true);
+    let setup_result = stream
+        .set_nodelay(true)
+        .and_then(|()| configure_busy_poll(&stream, context.config.busy_poll_duration));
     let result = run_connection_after_setup(setup_result, stream, engine, context).await;
     drop(connection_permit);
     result
+}
+
+#[cfg(target_os = "linux")]
+fn configure_busy_poll(socket: &impl AsRawFd, duration: Duration) -> io::Result<()> {
+    if duration.is_zero() {
+        return Ok(());
+    }
+    let micros = libc::c_int::try_from(duration.as_micros()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TCP busy-poll duration exceeds the Linux socket option range",
+        )
+    })?;
+    // SAFETY: setsockopt reads a valid c_int during this call; the descriptor is owned by socket.
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_BUSY_POLL,
+            std::ptr::from_ref(&micros).cast(),
+            std::mem::size_of_val(&micros) as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn validate_linux_busy_poll_host(duration: Duration) -> io::Result<()> {
+    if duration.is_zero() {
+        return Ok(());
+    }
+    let value = std::fs::read_to_string(LINUX_BUSY_POLL_SYSCTL).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("read {LINUX_BUSY_POLL_SYSCTL} for TCP busy polling: {error}"),
+        )
+    })?;
+    validate_linux_busy_poll_budget(&value, duration)
+}
+
+#[cfg(target_os = "linux")]
+fn validate_linux_busy_poll_budget(value: &str, duration: Duration) -> io::Result<()> {
+    let host_micros = value.trim().parse::<u64>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{LINUX_BUSY_POLL_SYSCTL} must contain an unsigned integer"),
+        )
+    })?;
+    let requested_micros = u64::try_from(duration.as_micros()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TCP busy-poll duration exceeds the supported range",
+        )
+    })?;
+    if host_micros != requested_micros {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{LINUX_BUSY_POLL_SYSCTL}={host_micros} must equal \
+                 ULTRA_KV_TCP_BUSY_POLL_MICROS={requested_micros} for Tokio epoll"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn configure_busy_poll<T>(_socket: &T, duration: Duration) -> io::Result<()> {
+    if duration.is_zero() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TCP busy polling is supported only on Linux",
+        ))
+    }
 }
 
 async fn run_connection_after_setup<E>(
@@ -1701,17 +1807,19 @@ mod tests {
     use tokio_util::sync::CancellationToken;
     use tracing::instrument::WithSubscriber as _;
 
+    #[cfg(target_os = "linux")]
+    use super::validate_linux_busy_poll_budget;
     use super::{
         ConnectionContext, PendingRequestObservation, TCP_OPERATIONS,
         TCP_REQUEST_DURATION_BUCKETS_SECONDS, TcpKvServer, TcpOtelMetrics, TcpProtocolMode,
         TcpServerConfig, TcpServerMetrics, TcpServerStats, TcpServerTelemetry,
-        append_length_delimited_frame, drain_connections, engine_error_response,
-        engine_operation_future_can_yield, engine_operation_index, error_response,
-        flush_targeted_batch, handle_connection, handle_request, observe_connection_result,
-        observe_optional_connection_result, record_trace_id, report_connection_cancelled,
-        report_connection_drain_timeout, report_connection_rejected, report_idle_timeout,
-        report_invalid_protocol, request_span, response_or_timeout, run_connection_after_setup,
-        send_encoded_response, send_response,
+        append_length_delimited_frame, configure_busy_poll, drain_connections,
+        engine_error_response, engine_operation_future_can_yield, engine_operation_index,
+        error_response, flush_targeted_batch, handle_connection, handle_request,
+        observe_connection_result, observe_optional_connection_result, record_trace_id,
+        report_connection_cancelled, report_connection_drain_timeout, report_connection_rejected,
+        report_idle_timeout, report_invalid_protocol, request_span, response_or_timeout,
+        run_connection_after_setup, send_encoded_response, send_response,
     };
     use crate::application::dashmap_engine::DashMapEngine;
     use crate::application::use_cases::KvUseCase;
@@ -1729,6 +1837,8 @@ mod tests {
     use crate::sdk::client::KvClient;
     use crate::shared::atomic::AlignedAtomicU64;
     use crate::shared::error::KvError;
+    #[cfg(target_os = "linux")]
+    use std::os::fd::RawFd;
 
     async fn panic_connection_fixture() -> io::Result<()> {
         panic!("connection panic fixture")
@@ -1818,8 +1928,39 @@ mod tests {
                 v2_pipeline_max_duration: Duration::from_secs(6),
                 ..valid
             },
+            TcpServerConfig {
+                busy_poll_duration: Duration::from_micros(
+                    crate::shared::network::TCP_BUSY_POLL_MAX_MICROS + 1,
+                ),
+                ..valid
+            },
         ] {
             assert!(invalid.validate().is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_busy_poll_reports_setsockopt_failures() {
+        struct InvalidSocket;
+
+        impl AsRawFd for InvalidSocket {
+            fn as_raw_fd(&self) -> RawFd {
+                -1
+            }
+        }
+
+        let error = configure_busy_poll(&InvalidSocket, Duration::from_micros(1))
+            .expect_err("invalid socket descriptor must fail");
+        assert_eq!(error.raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_busy_poll_requires_an_exact_epoll_host_budget() {
+        assert!(validate_linux_busy_poll_budget("25\n", Duration::from_micros(25)).is_ok());
+        for value in ["0", "50", "invalid"] {
+            assert!(validate_linux_busy_poll_budget(value, Duration::from_micros(25)).is_err());
         }
     }
 

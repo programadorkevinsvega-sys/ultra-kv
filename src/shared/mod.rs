@@ -5,5 +5,6 @@ pub mod engine_target;
 pub mod environment;
 pub mod error;
 pub mod metrics;
+pub mod network;
 pub(crate) mod packed_hot_value;
 pub mod sharding;
