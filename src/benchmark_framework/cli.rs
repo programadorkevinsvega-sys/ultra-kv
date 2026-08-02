@@ -1150,21 +1150,34 @@ fn benchmark_methodology(
         .filter(|level| *level > machine.cpu_threads)
         .map(|level| level.to_string())
         .collect::<Vec<String>>();
-    let oversubscription_scope = if oversubscribed_levels.is_empty() {
-        format!(
+    let oversubscription_scope = match (oversubscribed_levels.is_empty(), remote_agents_enabled) {
+        (true, true) => format!(
+            "all configured client concurrency levels are <= {} logical CPUs on the load-generator \
+             host; engines measured through remote agents run on separate hosts and do not share \
+             this client CPU budget; any local engines in the same campaign still share it",
+            machine.cpu_threads
+        ),
+        (false, true) => format!(
+            "client levels [{}] exceed {} logical CPUs on the load-generator host and measure \
+             client-side scheduler, queue, and context-switch behavior under oversubscription; \
+             engines measured through remote agents run on separate hosts and do not share this \
+             client CPU budget; any local engines still share it",
+            oversubscribed_levels.join(","),
+            machine.cpu_threads
+        ),
+        (true, false) => format!(
             "all configured client concurrency levels are <= {} logical CPUs; local load \
              generator and engine processes still share this host CPU budget",
             machine.cpu_threads
-        )
-    } else {
-        format!(
+        ),
+        (false, false) => format!(
             "client levels [{}] exceed {} logical CPUs and measure scheduler, queue, and \
              context-switch behavior under oversubscription; local load generator and engine \
              processes share the host and these levels do not represent equal physical \
              parallelism",
             oversubscribed_levels.join(","),
             machine.cpu_threads
-        )
+        ),
     };
     let raw_values_fit_host_ram = (max_raw_value_bytes as u128) < machine.ram_total_bytes as u128;
     let mut generalization_limits = vec![
@@ -1309,26 +1322,44 @@ fn benchmark_methodology(
                 "engine CPU/RAM/scheduler counters cover its process tree; load-generator counters cover only the benchmark parent process, excluding locally spawned engine children",
             )
         },
-        cpu_affinity: format!(
-            "generator requested={}; engine requested={}; observed per-run Cpus_allowed_list is \
-             recorded for both processes; Docker benchmark quota BENCH_CPU_LIMIT={}; Docker \
-             cpuset BENCH_ENGINE_CPUSET={}; Tokio runtime workers={}; engine worker affinity={}; \
-             generator worker affinity={}; engine global queue interval={}; engine event \
-             interval={}; generator global queue interval={}; generator event interval={}; \
-             UltraKV TCP busy poll us={}",
-            config.generator_cpuset.as_deref().unwrap_or("unrestricted"),
-            config.engine_cpuset.as_deref().unwrap_or("unrestricted"),
-            environment_value("BENCH_CPU_LIMIT", "unspecified"),
-            environment_value("BENCH_ENGINE_CPUSET", "unrestricted"),
-            environment_value("ULTRA_KV_RUNTIME_WORKER_THREADS", "auto"),
-            environment_value("ULTRA_KV_RUNTIME_WORKER_AFFINITY", "none"),
-            environment_value("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "none"),
-            environment_value("ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL", "auto"),
-            environment_value("ULTRA_KV_RUNTIME_EVENT_INTERVAL", "auto"),
-            environment_value("ULTRA_KV_BENCH_GENERATOR_GLOBAL_QUEUE_INTERVAL", "auto"),
-            environment_value("ULTRA_KV_BENCH_GENERATOR_EVENT_INTERVAL", "auto"),
-            environment_value("ULTRA_KV_TCP_BUSY_POLL_MICROS", "0"),
-        ),
+        cpu_affinity: if remote_agents_enabled {
+            format!(
+                "generator cpuset requested={}; engine cpuset requested={}; observed per-run \
+                 Cpus_allowed_list is recorded for both processes and is authoritative; generator \
+                 runtime workers={}; generator worker affinity={}; generator global queue \
+                 interval={}; generator event interval={}; remote engine runtime settings \
+                 (worker count, worker affinity, scheduler intervals, and TCP busy poll) are \
+                 unreported by the metrics agent and must be taken from the backend deployment \
+                 configuration",
+                config.generator_cpuset.as_deref().unwrap_or("unrestricted"),
+                config.engine_cpuset.as_deref().unwrap_or("unrestricted"),
+                environment_value("ULTRA_KV_RUNTIME_WORKER_THREADS", "auto"),
+                environment_value("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "none"),
+                environment_value("ULTRA_KV_BENCH_GENERATOR_GLOBAL_QUEUE_INTERVAL", "auto"),
+                environment_value("ULTRA_KV_BENCH_GENERATOR_EVENT_INTERVAL", "auto"),
+            )
+        } else {
+            format!(
+                "generator requested={}; engine requested={}; observed per-run Cpus_allowed_list is \
+                 recorded for both processes; Docker benchmark quota BENCH_CPU_LIMIT={}; Docker \
+                 cpuset BENCH_ENGINE_CPUSET={}; Tokio runtime workers={}; engine worker affinity={}; \
+                 generator worker affinity={}; engine global queue interval={}; engine event \
+                 interval={}; generator global queue interval={}; generator event interval={}; \
+                 UltraKV TCP busy poll us={}",
+                config.generator_cpuset.as_deref().unwrap_or("unrestricted"),
+                config.engine_cpuset.as_deref().unwrap_or("unrestricted"),
+                environment_value("BENCH_CPU_LIMIT", "unspecified"),
+                environment_value("BENCH_ENGINE_CPUSET", "unrestricted"),
+                environment_value("ULTRA_KV_RUNTIME_WORKER_THREADS", "auto"),
+                environment_value("ULTRA_KV_RUNTIME_WORKER_AFFINITY", "none"),
+                environment_value("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "none"),
+                environment_value("ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL", "auto"),
+                environment_value("ULTRA_KV_RUNTIME_EVENT_INTERVAL", "auto"),
+                environment_value("ULTRA_KV_BENCH_GENERATOR_GLOBAL_QUEUE_INTERVAL", "auto"),
+                environment_value("ULTRA_KV_BENCH_GENERATOR_EVENT_INTERVAL", "auto"),
+                environment_value("ULTRA_KV_TCP_BUSY_POLL_MICROS", "0"),
+            )
+        },
         hardware_counters: format!(
             "mode={}; perf stat events are enabled and disabled through an acknowledged control \
              channel exactly around measured workers; engine and load-generator PIDs are \
@@ -4213,6 +4244,64 @@ mod tests {
                 .generalization_limits
                 .iter()
                 .any(|limit| limit.contains("do not certify storage-engine superiority"))
+        );
+
+        let mut remote_config = config();
+        remote_config.concurrency_levels = vec![1, 2];
+        remote_config.metrics_agents.ultrakv_ram_endpoint = Some(String::from("10.0.0.212:6410"));
+        let remote_methodology = benchmark_methodology(&remote_config, &machine);
+        assert!(
+            remote_methodology
+                .oversubscription_scope
+                .contains("remote agents run on separate hosts")
+        );
+        assert!(
+            remote_methodology
+                .oversubscription_scope
+                .contains("do not share this client CPU budget")
+        );
+        assert!(
+            !remote_methodology
+                .oversubscription_scope
+                .contains("still share this host CPU budget")
+        );
+        assert!(
+            remote_methodology
+                .cpu_affinity
+                .contains("Cpus_allowed_list is recorded for both processes and is authoritative")
+        );
+        assert!(
+            remote_methodology
+                .cpu_affinity
+                .contains("remote engine runtime settings")
+        );
+        assert!(
+            remote_methodology
+                .cpu_affinity
+                .contains("unreported by the metrics agent")
+        );
+        assert!(
+            !remote_methodology
+                .cpu_affinity
+                .contains("engine worker affinity=")
+        );
+        assert!(
+            remote_methodology
+                .process_measurement
+                .contains("on the engine VM")
+        );
+
+        remote_config.concurrency_levels = vec![16];
+        let remote_oversubscribed = benchmark_methodology(&remote_config, &machine);
+        assert!(
+            remote_oversubscribed
+                .oversubscription_scope
+                .contains("client-side scheduler")
+        );
+        assert!(
+            remote_oversubscribed
+                .oversubscription_scope
+                .contains("do not share this client CPU budget")
         );
 
         let mut out_of_core = config();
