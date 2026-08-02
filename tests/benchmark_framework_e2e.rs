@@ -48,7 +48,27 @@ async fn benchmark_cli_runs_isolated_ultrakv_cases_and_writes_every_artifact()
     for artifact in ["report.json", "report.csv", "report.md", "report.html"] {
         assert!(run_dir.join(artifact).is_file(), "missing {artifact}");
     }
-    assert_eq!(fs::read_dir(run_dir.join("graphs"))?.count(), 6);
+    let graph_dir = run_dir.join("graphs");
+    assert_eq!(fs::read_dir(&graph_dir)?.count(), 12);
+    for scenario in ["ttl", "delete"] {
+        for metric in [
+            "throughput",
+            "latency_p99",
+            "cpu",
+            "ram",
+            "iops",
+            "scalability",
+        ] {
+            let name = format!("{metric}_{scenario}_ds2_v8.svg");
+            assert!(graph_dir.join(&name).is_file(), "missing {name}");
+        }
+    }
+    let markdown = fs::read_to_string(run_dir.join("report.md"))?;
+    let html = fs::read_to_string(run_dir.join("report.html"))?;
+    for name in ["throughput_ttl_ds2_v8.svg", "throughput_delete_ds2_v8.svg"] {
+        assert!(markdown.contains(format!("(graphs/{name})").as_str()));
+        assert!(html.contains(format!("src=\"graphs/{name}\"").as_str()));
+    }
     assert_eq!(fs::read_dir(&data_root)?.count(), 0);
 
     let report: serde_json::Value =

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -262,7 +262,13 @@ async fn run_with_faults(args: &[String], faults: &impl BenchmarkFaults) -> Resu
 
     let summary = build_summary(&runs);
     let analysis = build_analysis(&summary);
-    let graph_result = generate_graphs(&summary, &config.datasets, &config.value_sizes, &graph_dir);
+    let graph_result = generate_graphs(
+        &summary,
+        &config.scenarios,
+        &config.datasets,
+        &config.value_sizes,
+        &graph_dir,
+    );
     let graphs = faults.resolve(BenchmarkStage::Graphs, graph_result)?;
     let methodology = benchmark_methodology(&config, &machine);
 
@@ -3333,164 +3339,159 @@ fn build_analysis(summary: &SummaryReport) -> AnalysisReport {
 
 fn generate_graphs(
     summary: &SummaryReport,
+    scenarios: &[ScenarioKind],
     datasets: &[usize],
     value_sizes: &[usize],
     graph_dir: &Path,
 ) -> Result<Vec<String>> {
-    if datasets.is_empty() || value_sizes.is_empty() {
-        bail!("cannot generate graphs without dataset and value-size");
+    if scenarios.is_empty() || datasets.is_empty() || value_sizes.is_empty() {
+        bail!("cannot generate graphs without scenario, dataset, and value-size");
     }
-    let primary = if summary
-        .entries
-        .iter()
-        .any(|entry| entry.scenario == ScenarioKind::Mixed70_30)
-    {
-        ScenarioKind::Mixed70_30
-    } else {
-        summary
-            .entries
-            .first()
-            .map(|entry| entry.scenario)
-            .context("cannot generate graphs without summary entries")?
-    };
     let mut artifacts = Vec::<String>::new();
+    let mut generated_scenarios = HashSet::new();
 
-    for dataset in datasets {
-        for value_size in value_sizes {
-            let mut series_ops = BTreeMap::<String, Vec<(f64, f64)>>::new();
-            let mut series_p99 = BTreeMap::<String, Vec<(f64, f64)>>::new();
-            let mut series_cpu = BTreeMap::<String, Vec<(f64, f64)>>::new();
-            let mut series_ram = BTreeMap::<String, Vec<(f64, f64)>>::new();
-            let mut series_iops = BTreeMap::<String, Vec<(f64, f64)>>::new();
-            let mut series_scaling = BTreeMap::<String, Vec<(f64, f64)>>::new();
-            let mut baseline_ops = HashMap::<String, (usize, f64)>::new();
+    for scenario in scenarios.iter().copied() {
+        if !generated_scenarios.insert(scenario) {
+            continue;
+        }
+        for dataset in datasets {
+            for value_size in value_sizes {
+                let mut series_ops = BTreeMap::<String, Vec<(f64, f64)>>::new();
+                let mut series_p99 = BTreeMap::<String, Vec<(f64, f64)>>::new();
+                let mut series_cpu = BTreeMap::<String, Vec<(f64, f64)>>::new();
+                let mut series_ram = BTreeMap::<String, Vec<(f64, f64)>>::new();
+                let mut series_iops = BTreeMap::<String, Vec<(f64, f64)>>::new();
+                let mut series_scaling = BTreeMap::<String, Vec<(f64, f64)>>::new();
+                let mut baseline_ops = HashMap::<String, (usize, f64)>::new();
 
-            for entry in &summary.entries {
-                if entry.scenario != primary
-                    || entry.dataset_size != *dataset
-                    || entry.value_size_bytes != *value_size
-                {
+                for entry in &summary.entries {
+                    if entry.scenario != scenario
+                        || entry.dataset_size != *dataset
+                        || entry.value_size_bytes != *value_size
+                    {
+                        continue;
+                    }
+                    let candidate = (entry.concurrency, entry.avg_ops_per_sec.max(1e-6));
+                    baseline_ops
+                        .entry(entry.engine.clone())
+                        .and_modify(|current| {
+                            if candidate.0 < current.0 {
+                                *current = candidate;
+                            }
+                        })
+                        .or_insert(candidate);
+                }
+
+                for entry in &summary.entries {
+                    if entry.scenario != scenario
+                        || entry.dataset_size != *dataset
+                        || entry.value_size_bytes != *value_size
+                    {
+                        continue;
+                    }
+                    let x = entry.concurrency as f64;
+                    series_ops
+                        .entry(entry.engine.clone())
+                        .or_default()
+                        .push((x, entry.avg_ops_per_sec));
+                    series_p99
+                        .entry(entry.engine.clone())
+                        .or_default()
+                        .push((x, entry.avg_p99_us));
+                    series_cpu
+                        .entry(entry.engine.clone())
+                        .or_default()
+                        .push((x, entry.avg_cpu_percent));
+                    series_ram
+                        .entry(entry.engine.clone())
+                        .or_default()
+                        .push((x, entry.avg_ram_bytes / (1024.0 * 1024.0 * 1024.0)));
+                    series_iops
+                        .entry(entry.engine.clone())
+                        .or_default()
+                        .push((x, entry.avg_iops));
+
+                    let base = baseline_ops
+                        .get(entry.engine.as_str())
+                        .map(|(_, ops)| *ops)
+                        .unwrap_or(1.0);
+                    series_scaling
+                        .entry(entry.engine.clone())
+                        .or_default()
+                        .push((x, entry.avg_ops_per_sec / base));
+                }
+
+                if series_ops.is_empty() {
                     continue;
                 }
-                let candidate = (entry.concurrency, entry.avg_ops_per_sec.max(1e-6));
-                baseline_ops
-                    .entry(entry.engine.clone())
-                    .and_modify(|current| {
-                        if candidate.0 < current.0 {
-                            *current = candidate;
-                        }
-                    })
-                    .or_insert(candidate);
-            }
-
-            for entry in &summary.entries {
-                if entry.scenario != primary
-                    || entry.dataset_size != *dataset
-                    || entry.value_size_bytes != *value_size
-                {
-                    continue;
+                for series in [
+                    &mut series_ops,
+                    &mut series_p99,
+                    &mut series_cpu,
+                    &mut series_ram,
+                    &mut series_iops,
+                    &mut series_scaling,
+                ] {
+                    for points in series.values_mut() {
+                        points.sort_by(|a, b| {
+                            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                    }
                 }
-                let x = entry.concurrency as f64;
-                series_ops
-                    .entry(entry.engine.clone())
-                    .or_default()
-                    .push((x, entry.avg_ops_per_sec));
-                series_p99
-                    .entry(entry.engine.clone())
-                    .or_default()
-                    .push((x, entry.avg_p99_us));
-                series_cpu
-                    .entry(entry.engine.clone())
-                    .or_default()
-                    .push((x, entry.avg_cpu_percent));
-                series_ram
-                    .entry(entry.engine.clone())
-                    .or_default()
-                    .push((x, entry.avg_ram_bytes / (1024.0 * 1024.0 * 1024.0)));
-                series_iops
-                    .entry(entry.engine.clone())
-                    .or_default()
-                    .push((x, entry.avg_iops));
 
-                let base = baseline_ops
-                    .get(entry.engine.as_str())
-                    .map(|(_, ops)| *ops)
-                    .unwrap_or(1.0);
-                series_scaling
-                    .entry(entry.engine.clone())
-                    .or_default()
-                    .push((x, entry.avg_ops_per_sec / base));
-            }
+                let suffix = format!("{}_ds{dataset}_v{value_size}", scenario.as_str());
+                let title_suffix = format!(
+                    "scenario={}, dataset={dataset}, value={value_size} B",
+                    scenario.as_str()
+                );
+                let ops_path = graph_dir.join(format!("throughput_{suffix}.svg"));
+                let p99_path = graph_dir.join(format!("latency_p99_{suffix}.svg"));
+                let cpu_path = graph_dir.join(format!("cpu_{suffix}.svg"));
+                let ram_path = graph_dir.join(format!("ram_{suffix}.svg"));
+                let iops_path = graph_dir.join(format!("iops_{suffix}.svg"));
+                let scaling_path = graph_dir.join(format!("scalability_{suffix}.svg"));
 
-            if series_ops.is_empty() {
-                continue;
-            }
-            for series in [
-                &mut series_ops,
-                &mut series_p99,
-                &mut series_cpu,
-                &mut series_ram,
-                &mut series_iops,
-                &mut series_scaling,
-            ] {
-                for points in series.values_mut() {
-                    points
-                        .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                for (path, title, y_label, series) in [
+                    (
+                        &ops_path,
+                        format!("Ops/s - {title_suffix}"),
+                        "ops/s",
+                        &series_ops,
+                    ),
+                    (
+                        &p99_path,
+                        format!("Tail Latency p99 - {title_suffix}"),
+                        "p99 us",
+                        &series_p99,
+                    ),
+                    (
+                        &cpu_path,
+                        format!("CPU Usage - {title_suffix}"),
+                        "cpu %",
+                        &series_cpu,
+                    ),
+                    (
+                        &ram_path,
+                        format!("RAM Max - {title_suffix}"),
+                        "GB",
+                        &series_ram,
+                    ),
+                    (
+                        &iops_path,
+                        format!("IOPS - {title_suffix}"),
+                        "iops",
+                        &series_iops,
+                    ),
+                    (
+                        &scaling_path,
+                        format!("Scalability vs lowest concurrency - {title_suffix}"),
+                        "speedup",
+                        &series_scaling,
+                    ),
+                ] {
+                    write_line_chart(path, title.as_str(), "concurrent clients", y_label, series)?;
+                    artifacts.push(path.to_string_lossy().to_string());
                 }
-            }
-
-            let suffix = format!("{}_ds{dataset}_v{value_size}", primary.as_str());
-            let title_suffix = format!(
-                "scenario={}, dataset={dataset}, value={value_size} B",
-                primary.as_str()
-            );
-            let ops_path = graph_dir.join(format!("throughput_{suffix}.svg"));
-            let p99_path = graph_dir.join(format!("latency_p99_{suffix}.svg"));
-            let cpu_path = graph_dir.join(format!("cpu_{suffix}.svg"));
-            let ram_path = graph_dir.join(format!("ram_{suffix}.svg"));
-            let iops_path = graph_dir.join(format!("iops_{suffix}.svg"));
-            let scaling_path = graph_dir.join(format!("scalability_{suffix}.svg"));
-
-            for (path, title, y_label, series) in [
-                (
-                    &ops_path,
-                    format!("Ops/s - {title_suffix}"),
-                    "ops/s",
-                    &series_ops,
-                ),
-                (
-                    &p99_path,
-                    format!("Tail Latency p99 - {title_suffix}"),
-                    "p99 us",
-                    &series_p99,
-                ),
-                (
-                    &cpu_path,
-                    format!("CPU Usage - {title_suffix}"),
-                    "cpu %",
-                    &series_cpu,
-                ),
-                (
-                    &ram_path,
-                    format!("RAM Max - {title_suffix}"),
-                    "GB",
-                    &series_ram,
-                ),
-                (
-                    &iops_path,
-                    format!("IOPS - {title_suffix}"),
-                    "iops",
-                    &series_iops,
-                ),
-                (
-                    &scaling_path,
-                    format!("Scalability vs lowest concurrency - {title_suffix}"),
-                    "speedup",
-                    &series_scaling,
-                ),
-            ] {
-                write_line_chart(path, title.as_str(), "concurrent clients", y_label, series)?;
-                artifacts.push(path.to_string_lossy().to_string());
             }
         }
     }
@@ -5108,6 +5109,18 @@ core id : 0
                     ..summary_entry("UltraKV", 125.0)
                 },
                 SummaryEntry {
+                    scenario: ScenarioKind::Put,
+                    concurrency: 1,
+                    avg_ops_per_sec: 20.0,
+                    ..summary_entry("UltraKV", 20.0)
+                },
+                SummaryEntry {
+                    scenario: ScenarioKind::Put,
+                    concurrency: 8,
+                    avg_ops_per_sec: 80.0,
+                    ..summary_entry("UltraKV", 80.0)
+                },
+                SummaryEntry {
                     dataset_size: 32_768,
                     ..summary_entry("ignored", 1.0)
                 },
@@ -5119,29 +5132,88 @@ core id : 0
             winners: Vec::new(),
         };
 
-        let paths =
-            generate_graphs(&summary, &[16_384], &[256], &graph_dir).expect("generate graph set");
-        assert_eq!(paths.len(), 6);
+        let paths = generate_graphs(
+            &summary,
+            &[
+                ScenarioKind::Mixed70_30,
+                ScenarioKind::Put,
+                ScenarioKind::Put,
+            ],
+            &[16_384],
+            &[256],
+            &graph_dir,
+        )
+        .expect("generate graph set");
+        assert_eq!(paths.len(), 12);
+        assert_eq!(paths.iter().collect::<BTreeSet<_>>().len(), 12);
         assert!(paths.iter().all(|path| Path::new(path).is_file()));
-        assert!(generate_graphs(&summary, &[], &[256], &graph_dir).is_err());
-        assert!(generate_graphs(&summary, &[16_384], &[], &graph_dir).is_err());
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.ends_with("throughput_mixed_70_30_ds16384_v256.svg"))
+        );
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.ends_with("throughput_put_ds16384_v256.svg"))
+        );
+        assert!(generate_graphs(&summary, &[], &[16_384], &[256], &graph_dir).is_err());
+        assert!(
+            generate_graphs(
+                &summary,
+                &[ScenarioKind::Mixed70_30],
+                &[],
+                &[256],
+                &graph_dir
+            )
+            .is_err()
+        );
+        assert!(
+            generate_graphs(
+                &summary,
+                &[ScenarioKind::Mixed70_30],
+                &[16_384],
+                &[],
+                &graph_dir
+            )
+            .is_err()
+        );
         assert!(
             generate_graphs(
                 &SummaryReport {
                     entries: Vec::new(),
                     winners: Vec::new(),
                 },
+                &[ScenarioKind::Mixed70_30],
                 &[16_384],
                 &[256],
                 &graph_dir
             )
             .is_err()
         );
-        assert!(generate_graphs(&summary, &[65_536], &[256], &graph_dir).is_err());
+        assert!(
+            generate_graphs(
+                &summary,
+                &[ScenarioKind::Mixed70_30],
+                &[65_536],
+                &[256],
+                &graph_dir
+            )
+            .is_err()
+        );
 
         let blocked = temp.path().join("blocked");
         std::fs::write(&blocked, b"not a directory").expect("blocked graph destination");
-        assert!(generate_graphs(&summary, &[16_384], &[256], &blocked).is_err());
+        assert!(
+            generate_graphs(
+                &summary,
+                &[ScenarioKind::Mixed70_30],
+                &[16_384],
+                &[256],
+                &blocked
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

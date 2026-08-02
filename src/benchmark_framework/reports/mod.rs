@@ -78,7 +78,9 @@ mod tests {
             )
         );
         assert!(markdown.contains("graph.svg"));
+        assert!(markdown.contains("(graphs/graph.svg)"));
         assert!(html.contains("<h3>graph.svg</h3>"));
+        assert!(html.contains("<img src=\"graphs/graph.svg\""));
     }
 
     #[test]

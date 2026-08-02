@@ -472,7 +472,7 @@ pub fn write_markdown(report: &BenchmarkReport, path: &Path) -> Result<()> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("graph.svg");
-        out.push_str(format!("- ![{}]({})\n", name, graph).as_str());
+        out.push_str(format!("- ![{name}](graphs/{name})\n").as_str());
     }
 
     fs::write(path, out).with_context(|| format!("write markdown report {}", path.display()))?;

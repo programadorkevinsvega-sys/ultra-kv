@@ -232,10 +232,11 @@ pub fn write_html(report: &BenchmarkReport, path: &Path) -> Result<()> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("graph.svg");
+        let source = format!("graphs/{file_name}");
         graphs.push_str(
             format!(
                 "<div class=\"graph\"><h3>{}</h3><img src=\"{}\" alt=\"{}\"/></div>",
-                file_name, file_name, file_name
+                file_name, source, file_name
             )
             .as_str(),
         );
