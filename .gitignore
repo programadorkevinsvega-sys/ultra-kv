@@ -1,5 +1,6 @@
 # Rust and Cargo build output
 /target/
+/target-*/
 /fuzz/target/
 **/*.rs.bk
 

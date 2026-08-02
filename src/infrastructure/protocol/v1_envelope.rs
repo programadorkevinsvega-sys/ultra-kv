@@ -39,26 +39,49 @@ pub fn encode_v1_envelope(
     payload: &[u8],
     output: &mut BytesMut,
 ) -> KvResult<()> {
-    validate_request_id(request_id)?;
-    validate_flags(flags)?;
-    if payload.len() > V1_MAX_PAYLOAD_BYTES {
-        return Err(KvError::ProtocolPayloadTooLarge {
-            actual: payload.len(),
-            maximum: V1_MAX_PAYLOAD_BYTES,
-        });
-    }
-    let payload_length = payload.len() as u32;
     let payload_crc = crc32fast::hash(payload);
+    let mut header = [0_u8; V1_HEADER_BYTES];
+    encode_v1_header(
+        target,
+        request_id,
+        flags,
+        payload.len(),
+        payload_crc,
+        &mut header,
+    )?;
 
     output.clear();
     output.reserve(V1_HEADER_BYTES.saturating_add(payload.len()));
-    output.extend_from_slice(&V1_MAGIC);
-    output.extend_from_slice(&[V1_VERSION, target.as_u8()]);
-    output.extend_from_slice(&flags.to_le_bytes());
-    output.extend_from_slice(&request_id.to_le_bytes());
-    output.extend_from_slice(&payload_length.to_le_bytes());
-    output.extend_from_slice(&payload_crc.to_le_bytes());
+    output.extend_from_slice(&header);
     output.extend_from_slice(payload);
+    Ok(())
+}
+
+pub(crate) fn encode_v1_header(
+    target: EngineTarget,
+    request_id: u64,
+    flags: u16,
+    payload_length: usize,
+    payload_crc: u32,
+    output: &mut [u8; V1_HEADER_BYTES],
+) -> KvResult<()> {
+    validate_request_id(request_id)?;
+    validate_flags(flags)?;
+    if payload_length > V1_MAX_PAYLOAD_BYTES {
+        return Err(KvError::ProtocolPayloadTooLarge {
+            actual: payload_length,
+            maximum: V1_MAX_PAYLOAD_BYTES,
+        });
+    }
+    let payload_length = payload_length as u32;
+
+    output[MAGIC_RANGE].copy_from_slice(&V1_MAGIC);
+    output[VERSION_INDEX] = V1_VERSION;
+    output[TARGET_INDEX] = target.as_u8();
+    output[FLAGS_RANGE].copy_from_slice(&flags.to_le_bytes());
+    output[REQUEST_ID_RANGE].copy_from_slice(&request_id.to_le_bytes());
+    output[PAYLOAD_LENGTH_RANGE].copy_from_slice(&payload_length.to_le_bytes());
+    output[PAYLOAD_CRC_RANGE].copy_from_slice(&payload_crc.to_le_bytes());
     Ok(())
 }
 

@@ -27,9 +27,11 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use crate::application::engine::KvEngine;
 use crate::application::use_cases::EngineStats;
 use crate::domain::entities::storage::StorageClass;
+use crate::infrastructure::protocol::bincode_codec::{encode_append_into, encoded_size};
+use crate::infrastructure::protocol::v1_envelope::encode_v1_header;
 use crate::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, V1_MAX_PIPELINE_BYTES, V1_MAX_PIPELINE_OPS, decode,
-    decode_v1_envelope, encode_into, encode_v1_envelope,
+    MAX_PROTOCOL_FRAME_BYTES, V1_HEADER_BYTES, V1_MAX_PIPELINE_BYTES, V1_MAX_PIPELINE_OPS, decode,
+    decode_v1_envelope,
 };
 use crate::interfaces::dto::engine_messages::{
     BorrowedEngineRequest, EngineErrorCode, EngineResponse, engine_error_response,
@@ -417,6 +419,10 @@ impl TcpServerTelemetry {
 
     pub fn external_telemetry_enabled(&self) -> bool {
         self.tracing_enabled
+    }
+
+    fn request_observation_enabled(&self) -> bool {
+        self.metrics.is_some() || self.otel.is_some() || self.tracing_enabled
     }
 
     fn accepted(&self) -> u64 {
@@ -874,22 +880,34 @@ where
         .max_frame_length(config.max_frame_bytes)
         .new_codec();
     let mut framed = Framed::new(stream, codec);
-    let mut out_buffer = BytesMut::with_capacity(2_048);
-    let mut envelope_buffer = BytesMut::with_capacity(2_048);
 
-    handle_native_v1_connection(
-        &mut framed,
-        &mut engine,
-        &mut out_buffer,
-        &mut envelope_buffer,
-        TargetedConnectionContext {
-            config,
-            endpoint_target: target,
-            telemetry: &telemetry,
-            shutdown: &shutdown,
-        },
-    )
-    .await
+    if telemetry.request_observation_enabled() {
+        handle_native_v1_connection(
+            &mut framed,
+            &mut engine,
+            EnabledRequestObservations::default(),
+            TargetedConnectionContext {
+                config,
+                endpoint_target: target,
+                telemetry: &telemetry,
+                shutdown: &shutdown,
+            },
+        )
+        .await
+    } else {
+        handle_native_v1_connection(
+            &mut framed,
+            &mut engine,
+            DisabledRequestObservations,
+            TargetedConnectionContext {
+                config,
+                endpoint_target: target,
+                telemetry: &telemetry,
+                shutdown: &shutdown,
+            },
+        )
+        .await
+    }
 }
 
 struct PendingRequestObservation {
@@ -899,6 +917,68 @@ struct PendingRequestObservation {
     response_failed: bool,
 }
 
+trait RequestObservations {
+    const ENABLED: bool;
+
+    fn push(&mut self, observation: PendingRequestObservation);
+    fn observe_immediate(
+        &mut self,
+        telemetry: &TcpServerTelemetry,
+        observation: PendingRequestObservation,
+        send_failed: bool,
+    );
+    fn observe_batch(&mut self, telemetry: &TcpServerTelemetry, send_failed: bool);
+}
+
+struct DisabledRequestObservations;
+
+impl RequestObservations for DisabledRequestObservations {
+    const ENABLED: bool = false;
+
+    #[inline(always)]
+    fn push(&mut self, _observation: PendingRequestObservation) {}
+
+    #[inline(always)]
+    fn observe_immediate(
+        &mut self,
+        _telemetry: &TcpServerTelemetry,
+        _observation: PendingRequestObservation,
+        _send_failed: bool,
+    ) {
+    }
+
+    #[inline(always)]
+    fn observe_batch(&mut self, _telemetry: &TcpServerTelemetry, _send_failed: bool) {}
+}
+
+#[derive(Default)]
+struct EnabledRequestObservations {
+    pending: Vec<PendingRequestObservation>,
+}
+
+impl RequestObservations for EnabledRequestObservations {
+    const ENABLED: bool = true;
+
+    fn push(&mut self, observation: PendingRequestObservation) {
+        self.pending.push(observation);
+    }
+
+    fn observe_immediate(
+        &mut self,
+        telemetry: &TcpServerTelemetry,
+        observation: PendingRequestObservation,
+        send_failed: bool,
+    ) {
+        observe_pending_request(telemetry, observation, send_failed);
+    }
+
+    fn observe_batch(&mut self, telemetry: &TcpServerTelemetry, send_failed: bool) {
+        for observation in self.pending.drain(..) {
+            observe_pending_request(telemetry, observation, send_failed);
+        }
+    }
+}
+
 struct TargetedConnectionContext<'context> {
     config: TcpServerConfig,
     endpoint_target: EngineTarget,
@@ -906,16 +986,16 @@ struct TargetedConnectionContext<'context> {
     shutdown: &'context CancellationToken,
 }
 
-async fn handle_native_v1_connection<S, E>(
+async fn handle_native_v1_connection<S, E, O>(
     framed: &mut Framed<S, LengthDelimitedCodec>,
     engine: &mut E,
-    payload_buffer: &mut BytesMut,
-    envelope_buffer: &mut BytesMut,
+    mut observations: O,
     context: TargetedConnectionContext<'_>,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
     E: KvEngine + Send,
+    O: RequestObservations,
 {
     let TargetedConnectionContext {
         config,
@@ -923,7 +1003,6 @@ where
         telemetry,
         shutdown,
     } = context;
-    let mut observations = Vec::new();
     loop {
         let next_frame = tokio::select! {
             _ = shutdown.cancelled() => return Ok(()),
@@ -950,15 +1029,12 @@ where
         let mut peer_closed = false;
 
         while let Some(frame) = next_frame.take() {
-            telemetry.bytes_received(frame.len() as u64);
-            let mut buffers = TargetedBuffers {
-                payload: &mut *payload_buffer,
-                envelope: &mut *envelope_buffer,
-            };
-            let observation = match prepare_targeted_frame(
+            if O::ENABLED {
+                telemetry.bytes_received(frame.len() as u64);
+            }
+            let prepared = match prepare_targeted_frame::<E, O>(
                 engine,
                 frame.as_ref(),
-                &mut buffers,
                 TargetedFrameContext {
                     endpoint_target,
                     config,
@@ -983,7 +1059,33 @@ where
                     return Err(error);
                 }
             };
-            let framed_bytes = size_of::<u32>().saturating_add(envelope_buffer.len());
+            let PreparedTargetedFrame {
+                targeted,
+                mut observation,
+            } = prepared;
+            let max_frame_bytes = framed.codec().max_frame_length();
+            let frame_size = match targeted_response_frame_size(&targeted.response, max_frame_bytes)
+            {
+                Ok(frame_size) => frame_size,
+                Err(error) => {
+                    if let Some(observation) = observation.take() {
+                        observations.observe_immediate(telemetry, observation, true);
+                    }
+                    if !framed.write_buffer().is_empty() {
+                        flush_targeted_batch(
+                            framed,
+                            &mut observations,
+                            batch_ops,
+                            batch_payload_bytes,
+                            config.io_timeout,
+                            telemetry,
+                        )
+                        .await?;
+                    }
+                    return Err(error);
+                }
+            };
+            let framed_bytes = frame_size.total_bytes;
             if batch_ops > 0
                 && framed.write_buffer().len().saturating_add(framed_bytes)
                     > config.v1_pipeline_max_bytes
@@ -1001,16 +1103,15 @@ where
                 batch_payload_bytes = 0;
                 batch_started = Instant::now();
             }
-            let max_frame_bytes = framed.codec().max_frame_length();
-            let encoded_len = match append_length_delimited_frame(
+            let encoded_len = match append_targeted_response_frame(
                 framed.write_buffer_mut(),
-                max_frame_bytes,
-                envelope_buffer.as_ref(),
+                targeted,
+                frame_size,
             ) {
                 Ok(encoded_len) => encoded_len,
                 Err(error) => {
-                    if let Some(observation) = observation {
-                        observe_pending_request(telemetry, observation, true);
+                    if let Some(observation) = observation.take() {
+                        observations.observe_immediate(telemetry, observation, true);
                     }
                     if !framed.write_buffer().is_empty() {
                         flush_targeted_batch(
@@ -1073,32 +1174,32 @@ where
     }
 }
 
-struct TargetedBuffers<'buffer> {
-    payload: &'buffer mut BytesMut,
-    envelope: &'buffer mut BytesMut,
-}
-
 struct TargetedFrameContext<'telemetry> {
     endpoint_target: EngineTarget,
     config: TcpServerConfig,
     telemetry: &'telemetry TcpServerTelemetry,
 }
 
-async fn prepare_targeted_frame<E>(
+struct PreparedTargetedFrame {
+    targeted: TargetedResponse,
+    observation: Option<PendingRequestObservation>,
+}
+
+async fn prepare_targeted_frame<E, O>(
     engine: &mut E,
     frame: &[u8],
-    buffers: &mut TargetedBuffers<'_>,
     context: TargetedFrameContext<'_>,
-) -> io::Result<Option<PendingRequestObservation>>
+) -> io::Result<PreparedTargetedFrame>
 where
     E: KvEngine + Send,
+    O: RequestObservations,
 {
     let TargetedFrameContext {
         endpoint_target,
         config,
         telemetry,
     } = context;
-    let request_started = Instant::now();
+    let request_started = O::ENABLED.then(Instant::now);
     let envelope = match decode_v1_envelope(frame) {
         Ok(envelope) => envelope,
         Err(err) => {
@@ -1109,10 +1210,8 @@ where
     };
     if envelope.target != endpoint_target {
         telemetry.protocol_error();
-        prepare_targeted_response(
-            buffers.payload,
-            buffers.envelope,
-            TargetedResponse {
+        return Ok(PreparedTargetedFrame {
+            targeted: TargetedResponse {
                 target: envelope.target,
                 request_id: envelope.request_id,
                 response: EngineResponse::Error {
@@ -1120,8 +1219,8 @@ where
                     message: format!("endpoint serves only {endpoint_target}"),
                 },
             },
-        )?;
-        return Ok(None);
+            observation: None,
+        });
     }
 
     let request = match decode::<BorrowedEngineRequest<'_>>(envelope.payload) {
@@ -1129,10 +1228,8 @@ where
         Err(err) => {
             telemetry.protocol_error();
             report_invalid_protocol(&err);
-            prepare_targeted_response(
-                buffers.payload,
-                buffers.envelope,
-                TargetedResponse {
+            return Ok(PreparedTargetedFrame {
+                targeted: TargetedResponse {
                     target: endpoint_target,
                     request_id: envelope.request_id,
                     response: EngineResponse::Error {
@@ -1140,22 +1237,35 @@ where
                         message: "invalid protocol payload".to_string(),
                     },
                 },
-            )?;
-            return Ok(None);
+                observation: None,
+            });
         }
     };
 
-    telemetry.record_request_started();
-    let operation_index = engine_operation_index(&request);
+    let observation = if O::ENABLED {
+        telemetry.record_request_started();
+        let operation_index = engine_operation_index(&request);
+        let operation = TCP_OPERATIONS[operation_index];
+        let span = request_span(
+            telemetry.external_telemetry_enabled(),
+            envelope.request_id,
+            operation,
+            frame.len(),
+        );
+        Some(PendingRequestObservation {
+            span,
+            operation_index,
+            started: request_started.expect("enabled request observation has a start time"),
+            response_failed: false,
+        })
+    } else {
+        None
+    };
     let operation_can_yield = engine_operation_future_can_yield::<E>(&request);
-    let operation = TCP_OPERATIONS[operation_index];
-    let request_span = request_span(
-        telemetry.external_telemetry_enabled(),
-        envelope.request_id,
-        operation,
-        frame.len(),
-    );
-    let response = if let Some(span) = request_span.as_ref() {
+    let request_span = observation
+        .as_ref()
+        .and_then(|observation| observation.span.as_ref());
+    let response = if let Some(span) = request_span {
         let operation =
             handle_engine_request(engine, endpoint_target, request).instrument(span.clone());
         if operation_can_yield {
@@ -1172,33 +1282,18 @@ where
         }
     };
     let response = engine_response_or_timeout(response, telemetry);
-    let response_failed = matches!(response, EngineResponse::Error { .. });
-    let prepare_result = prepare_targeted_response(
-        buffers.payload,
-        buffers.envelope,
-        TargetedResponse {
+    let response_failed = O::ENABLED && matches!(response, EngineResponse::Error { .. });
+    Ok(PreparedTargetedFrame {
+        targeted: TargetedResponse {
             target: endpoint_target,
             request_id: envelope.request_id,
             response,
         },
-    );
-    if let Err(error) = prepare_result {
-        observe_request_result(
-            telemetry,
-            request_span.as_ref(),
-            operation_index,
-            request_started,
-            response_failed,
-            true,
-        );
-        return Err(error);
-    }
-    Ok(Some(PendingRequestObservation {
-        span: request_span,
-        operation_index,
-        started: request_started,
-        response_failed,
-    }))
+        observation: observation.map(|mut observation| {
+            observation.response_failed = response_failed;
+            observation
+        }),
+    })
 }
 
 fn observe_request_result(
@@ -1286,26 +1381,43 @@ struct TargetedResponse {
     response: EngineResponse,
 }
 
-fn prepare_targeted_response(
-    payload_buffer: &mut BytesMut,
-    envelope_buffer: &mut BytesMut,
-    targeted: TargetedResponse,
-) -> io::Result<()> {
-    encode_into(&targeted.response, payload_buffer).map_err(io::Error::other)?;
-    encode_v1_envelope(
-        targeted.target,
-        targeted.request_id,
-        0,
-        payload_buffer.as_ref(),
-        envelope_buffer,
-    )
-    .map_err(io::Error::other)?;
-    Ok(())
+#[derive(Clone, Copy)]
+struct TargetedResponseFrameSize {
+    payload_bytes: usize,
+    envelope_bytes: usize,
+    total_bytes: usize,
+    frame_length: u32,
 }
 
-async fn flush_targeted_batch<S>(
+fn targeted_response_frame_size(
+    response: &EngineResponse,
+    max_frame_bytes: usize,
+) -> io::Result<TargetedResponseFrameSize> {
+    let payload_bytes = encoded_size(response).map_err(io::Error::other)?;
+    let envelope_bytes = V1_HEADER_BYTES.saturating_add(payload_bytes);
+    if envelope_bytes > max_frame_bytes || envelope_bytes > MAX_PROTOCOL_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "response exceeds configured frame limit",
+        ));
+    }
+    let frame_length = u32::try_from(envelope_bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "response exceeds length-delimited frame capacity",
+        )
+    })?;
+    Ok(TargetedResponseFrameSize {
+        payload_bytes,
+        envelope_bytes,
+        total_bytes: size_of::<u32>().saturating_add(envelope_bytes),
+        frame_length,
+    })
+}
+
+async fn flush_targeted_batch<S, O>(
     framed: &mut Framed<S, LengthDelimitedCodec>,
-    observations: &mut Vec<PendingRequestObservation>,
+    observations: &mut O,
     batch_operations: usize,
     encoded_payload_bytes: u64,
     io_timeout: Duration,
@@ -1313,17 +1425,19 @@ async fn flush_targeted_batch<S>(
 ) -> io::Result<()>
 where
     S: AsyncWrite + Unpin + Send,
+    O: RequestObservations,
 {
     if framed.write_buffer().is_empty() {
         return Ok(());
     }
     let send_result =
-        send_encoded_response(framed.flush(), encoded_payload_bytes, io_timeout, telemetry).await;
+        send_encoded_response::<O>(framed.flush(), encoded_payload_bytes, io_timeout, telemetry)
+            .await;
     let send_failed = send_result.is_err();
-    telemetry.observe_v1_batch(batch_operations, encoded_payload_bytes, send_failed);
-    for observation in observations.drain(..) {
-        observe_pending_request(telemetry, observation, send_failed);
+    if O::ENABLED {
+        telemetry.observe_v1_batch(batch_operations, encoded_payload_bytes, send_failed);
     }
+    observations.observe_batch(telemetry, send_failed);
     send_result
 }
 
@@ -1342,43 +1456,72 @@ fn observe_pending_request(
     );
 }
 
-fn append_length_delimited_frame(
+fn append_targeted_response_frame(
     write_buffer: &mut BytesMut,
-    max_frame_bytes: usize,
-    frame: &[u8],
+    targeted: TargetedResponse,
+    frame_size: TargetedResponseFrameSize,
 ) -> io::Result<u64> {
-    if frame.len() > max_frame_bytes {
+    let frame_start = write_buffer.len();
+    let envelope_start = frame_start.saturating_add(size_of::<u32>());
+    let payload_start = envelope_start.saturating_add(V1_HEADER_BYTES);
+    write_buffer.reserve(frame_size.total_bytes);
+    write_buffer.extend_from_slice(&[0_u8; size_of::<u32>() + V1_HEADER_BYTES]);
+
+    let written =
+        match encode_append_into(&targeted.response, write_buffer, frame_size.payload_bytes) {
+            Ok(written) => written,
+            Err(error) => {
+                write_buffer.truncate(frame_start);
+                return Err(io::Error::other(error));
+            }
+        };
+    if written != frame_size.payload_bytes {
+        write_buffer.truncate(frame_start);
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "response exceeds configured frame limit",
+            "encoded response size changed while framing",
         ));
     }
-    let frame_length = u32::try_from(frame.len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "response exceeds length-delimited frame capacity",
-        )
-    })?;
-    write_buffer.reserve(size_of::<u32>().saturating_add(frame.len()));
-    write_buffer.extend_from_slice(&frame_length.to_be_bytes());
-    write_buffer.extend_from_slice(frame);
-    Ok(u64::from(frame_length))
+    let payload_crc = crc32fast::hash(&write_buffer[payload_start..]);
+    let mut header = [0_u8; V1_HEADER_BYTES];
+    if let Err(error) = encode_v1_header(
+        targeted.target,
+        targeted.request_id,
+        0,
+        frame_size.payload_bytes,
+        payload_crc,
+        &mut header,
+    ) {
+        write_buffer.truncate(frame_start);
+        return Err(io::Error::other(error));
+    }
+    write_buffer[frame_start..envelope_start]
+        .copy_from_slice(&frame_size.frame_length.to_be_bytes());
+    write_buffer[envelope_start..payload_start].copy_from_slice(&header);
+    Ok(frame_size.envelope_bytes as u64)
 }
 
-async fn send_encoded_response(
+async fn send_encoded_response<O>(
     send: impl Future<Output = io::Result<()>> + Send,
     encoded_len: u64,
     io_timeout: Duration,
     telemetry: &TcpServerTelemetry,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    O: RequestObservations,
+{
     match timeout(io_timeout, send).await {
         Ok(Ok(())) => {
-            telemetry.bytes_sent(encoded_len);
+            if O::ENABLED {
+                telemetry.bytes_sent(encoded_len);
+            }
             Ok(())
         }
         Ok(Err(err)) => Err(err),
         Err(_) => {
-            telemetry.timeout();
+            if O::ENABLED {
+                telemetry.timeout();
+            }
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "response write timed out",
@@ -1533,15 +1676,16 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::validate_linux_busy_poll_budget;
     use super::{
-        ConnectionContext, PendingRequestObservation, TCP_OPERATIONS,
-        TCP_REQUEST_DURATION_BUCKETS_SECONDS, TcpKvServer, TcpOtelMetrics, TcpServerConfig,
-        TcpServerMetrics, TcpServerStats, TcpServerTelemetry, append_length_delimited_frame,
-        configure_busy_poll, drain_connections, engine_error_response,
-        engine_operation_future_can_yield, engine_operation_index, flush_targeted_batch,
-        handle_connection, observe_connection_result, observe_optional_connection_result,
-        record_trace_id, report_connection_cancelled, report_connection_drain_timeout,
-        report_connection_rejected, report_idle_timeout, report_invalid_protocol, request_span,
-        run_connection_after_setup, send_encoded_response,
+        ConnectionContext, EnabledRequestObservations, PendingRequestObservation,
+        RequestObservations, TCP_OPERATIONS, TCP_REQUEST_DURATION_BUCKETS_SECONDS,
+        TargetedResponse, TcpKvServer, TcpOtelMetrics, TcpServerConfig, TcpServerMetrics,
+        TcpServerStats, TcpServerTelemetry, append_targeted_response_frame, configure_busy_poll,
+        drain_connections, engine_error_response, engine_operation_future_can_yield,
+        engine_operation_index, flush_targeted_batch, handle_connection, observe_connection_result,
+        observe_optional_connection_result, record_trace_id, report_connection_cancelled,
+        report_connection_drain_timeout, report_connection_rejected, report_idle_timeout,
+        report_invalid_protocol, request_span, run_connection_after_setup, send_encoded_response,
+        targeted_response_frame_size,
     };
     use crate::application::dashmap_engine::DashMapEngine;
     use crate::application::use_cases::KvUseCase;
@@ -1550,8 +1694,8 @@ mod tests {
     use crate::infrastructure::disk::BitcaskDiskRepository;
     use crate::infrastructure::memory::{DashMapCacheRepository, HotEngine};
     use crate::infrastructure::protocol::{
-        MAX_PROTOCOL_FRAME_BYTES, V1_MAX_PIPELINE_BYTES, V1_MAX_PIPELINE_OPS, encode,
-        encode_v1_envelope,
+        MAX_PROTOCOL_FRAME_BYTES, V1_MAX_PIPELINE_BYTES, V1_MAX_PIPELINE_OPS, decode,
+        decode_v1_envelope, encode, encode_v1_envelope,
     };
     use crate::interfaces::dto::engine_messages::{
         BorrowedEngineRequest, EngineErrorCode, EngineRequest, EngineResponse,
@@ -1598,19 +1742,45 @@ mod tests {
     fn response_framing_reuses_capacity_and_rejects_oversized_payloads_atomically() {
         let mut write_buffer = BytesMut::with_capacity(64);
         let initial_capacity = write_buffer.capacity();
+        let frame_size =
+            targeted_response_frame_size(&EngineResponse::Pong, 64).expect("bounded response size");
         assert_eq!(
-            append_length_delimited_frame(&mut write_buffer, 16, b"value")
-                .expect("bounded response frame"),
-            5
+            append_targeted_response_frame(
+                &mut write_buffer,
+                TargetedResponse {
+                    target: EngineTarget::Hot,
+                    request_id: 1,
+                    response: EngineResponse::Pong,
+                },
+                frame_size,
+            )
+            .expect("bounded response frame"),
+            frame_size.envelope_bytes as u64
         );
-        assert_eq!(&write_buffer[..4], &5_u32.to_be_bytes());
-        assert_eq!(&write_buffer[4..], b"value");
+        assert_eq!(&write_buffer[..4], &frame_size.frame_length.to_be_bytes());
+        let envelope = decode_v1_envelope(&write_buffer[4..]).expect("response envelope");
+        assert!(matches!(
+            decode::<EngineResponse>(envelope.payload).expect("response payload"),
+            EngineResponse::Pong
+        ));
 
         write_buffer.clear();
         assert_eq!(write_buffer.capacity(), initial_capacity);
         write_buffer.extend_from_slice(b"sentinel");
         let before = write_buffer.clone();
-        assert!(append_length_delimited_frame(&mut write_buffer, 4, b"value").is_err());
+        assert!(targeted_response_frame_size(&EngineResponse::Pong, 4).is_err());
+        assert!(
+            append_targeted_response_frame(
+                &mut write_buffer,
+                TargetedResponse {
+                    target: EngineTarget::Hot,
+                    request_id: 0,
+                    response: EngineResponse::Pong,
+                },
+                frame_size,
+            )
+            .is_err()
+        );
         assert_eq!(write_buffer, before);
     }
 
@@ -1767,6 +1937,7 @@ mod tests {
         };
         assert!(!telemetry.metrics_enabled());
         assert!(!telemetry.external_telemetry_enabled());
+        assert!(!telemetry.request_observation_enabled());
         assert!(request_span(false, 1, "get", 64).is_none());
         assert_eq!(telemetry.snapshot(), TcpServerStats::default());
 
@@ -1779,6 +1950,7 @@ mod tests {
             trace_sequence: None,
         };
         let snapshot = local_telemetry.snapshot();
+        assert!(local_telemetry.request_observation_enabled());
         assert_eq!(snapshot.operations[1].requests, 1);
         assert_eq!(snapshot.operations[1].latency_ns.samples, 1);
 
@@ -1789,6 +1961,7 @@ mod tests {
             trace_sequence: Some(Arc::new(AlignedAtomicU64::new(0))),
         };
         assert!(trace_only.external_telemetry_enabled());
+        assert!(trace_only.request_observation_enabled());
         assert!(!trace_only.metrics_enabled());
         assert!(trace_only.otel.is_none());
         assert!(request_span(true, 2, "get", 64).is_some());
@@ -1938,7 +2111,7 @@ mod tests {
         };
         let transport = MalformedReadBrokenWrite::new(&[]);
         let mut framed = Framed::new(transport, LengthDelimitedCodec::new());
-        let mut observations = Vec::new();
+        let mut observations = EnabledRequestObservations::default();
 
         flush_targeted_batch(
             &mut framed,
@@ -1970,7 +2143,7 @@ mod tests {
         .await
         .expect_err("injected v1 batch write failure must propagate");
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert!(observations.is_empty());
+        assert!(observations.pending.is_empty());
 
         let stats = telemetry.snapshot();
         assert_eq!(stats.v1_batches, 1);
@@ -2255,7 +2428,7 @@ mod tests {
             tracing_enabled: false,
             trace_sequence: None,
         };
-        send_encoded_response(
+        send_encoded_response::<EnabledRequestObservations>(
             std::future::ready(Ok(())),
             7,
             Duration::from_secs(1),
@@ -2264,7 +2437,7 @@ mod tests {
         .await?;
         assert_eq!(telemetry.snapshot().bytes_sent, 7);
         assert!(
-            send_encoded_response(
+            send_encoded_response::<EnabledRequestObservations>(
                 std::future::ready(Err(std::io::Error::other("send fixture"))),
                 0,
                 Duration::from_secs(1),
@@ -2274,7 +2447,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            send_encoded_response(
+            send_encoded_response::<EnabledRequestObservations>(
                 std::future::pending(),
                 0,
                 Duration::from_millis(1),

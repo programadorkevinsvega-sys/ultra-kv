@@ -14,11 +14,14 @@ type ProtocolConfig = Configuration<true, MAX_PROTOCOL_FRAME_BYTES>;
 
 struct BytesMutWriter<'buf> {
     inner: &'buf mut BytesMut,
+    start_len: usize,
+    max_append_bytes: usize,
 }
 
 impl<'buf> Write for BytesMutWriter<'buf> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if buf.len() > MAX_PROTOCOL_FRAME_BYTES.saturating_sub(self.inner.len()) {
+        let appended = self.inner.len().saturating_sub(self.start_len);
+        if buf.len() > self.max_append_bytes.saturating_sub(appended) {
             return Err(std::io::Error::other("frame exceeds protocol limit"));
         }
         self.inner.extend_from_slice(buf);
@@ -35,12 +38,44 @@ where
     T: SchemaWrite<ProtocolConfig, Src = T> + ?Sized,
 {
     out.clear();
-    let writer = WriteAdapter::new(BytesMutWriter { inner: out });
+    let writer = WriteAdapter::new(BytesMutWriter {
+        inner: out,
+        start_len: 0,
+        max_append_bytes: MAX_PROTOCOL_FRAME_BYTES,
+    });
     if let Err(err) = wincode::config::serialize_into(writer, value, protocol_config()) {
         out.clear();
         return Err(err.into());
     }
     Ok(())
+}
+
+pub(crate) fn encoded_size<T>(value: &T) -> KvResult<usize>
+where
+    T: SchemaWrite<ProtocolConfig, Src = T> + ?Sized,
+{
+    T::size_of(value).map_err(KvError::from)
+}
+
+pub(crate) fn encode_append_into<T>(
+    value: &T,
+    out: &mut BytesMut,
+    max_append_bytes: usize,
+) -> KvResult<usize>
+where
+    T: SchemaWrite<ProtocolConfig, Src = T> + ?Sized,
+{
+    let start_len = out.len();
+    let writer = WriteAdapter::new(BytesMutWriter {
+        inner: out,
+        start_len,
+        max_append_bytes,
+    });
+    if let Err(err) = wincode::config::serialize_into(writer, value, protocol_config()) {
+        out.truncate(start_len);
+        return Err(err.into());
+    }
+    Ok(out.len().saturating_sub(start_len))
 }
 
 pub fn encode<T>(value: &T) -> KvResult<Bytes>
@@ -79,7 +114,10 @@ mod tests {
     use bytes::BytesMut;
     use wincode::{SchemaRead, SchemaWrite};
 
-    use super::{BytesMutWriter, MAX_PROTOCOL_FRAME_BYTES, decode, encode, encode_into};
+    use super::{
+        BytesMutWriter, MAX_PROTOCOL_FRAME_BYTES, decode, encode, encode_append_into, encode_into,
+        encoded_size,
+    };
 
     #[cfg(not(miri))]
     use proptest::prelude::*;
@@ -120,7 +158,11 @@ mod tests {
     #[test]
     fn writer_flush_and_oversized_encoding_are_bounded() {
         let mut bytes = BytesMut::new();
-        let mut writer = BytesMutWriter { inner: &mut bytes };
+        let mut writer = BytesMutWriter {
+            inner: &mut bytes,
+            start_len: 0,
+            max_append_bytes: MAX_PROTOCOL_FRAME_BYTES,
+        };
         writer.flush().expect("in-memory flush");
 
         let oversized = vec![0_u8; MAX_PROTOCOL_FRAME_BYTES + 1];
@@ -128,8 +170,33 @@ mod tests {
         assert!(bytes.is_empty());
 
         bytes.resize(MAX_PROTOCOL_FRAME_BYTES, 0);
-        let mut full_writer = BytesMutWriter { inner: &mut bytes };
+        let mut full_writer = BytesMutWriter {
+            inner: &mut bytes,
+            start_len: 0,
+            max_append_bytes: MAX_PROTOCOL_FRAME_BYTES,
+        };
         assert!(full_writer.write(&[1]).is_err());
         assert_eq!(bytes.len(), MAX_PROTOCOL_FRAME_BYTES);
+    }
+
+    #[test]
+    fn append_encoding_preserves_prefix_reports_size_and_rolls_back_failures() {
+        let msg = Msg {
+            key: Bytes::from_static(b"key"),
+            value: Bytes::from_static(b"value"),
+        };
+        let expected = encode(&msg).expect("reference encoding");
+        assert_eq!(encoded_size(&msg).expect("encoded size"), expected.len());
+
+        let mut output = BytesMut::from(&b"prefix"[..]);
+        let written = encode_append_into(&msg, &mut output, expected.len())
+            .expect("append exact encoded payload");
+        assert_eq!(written, expected.len());
+        assert_eq!(&output[..6], b"prefix");
+        assert_eq!(&output[6..], expected.as_ref());
+
+        let before = output.clone();
+        assert!(encode_append_into(&msg, &mut output, expected.len() - 1).is_err());
+        assert_eq!(output, before);
     }
 }

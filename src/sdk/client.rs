@@ -39,6 +39,7 @@ pub struct KvClient {
 impl KvClient {
     pub async fn connect(addr: &str, target: EngineTarget) -> KvResult<Self> {
         let stream = TcpStream::connect(addr).await?;
+        stream.set_nodelay(true)?;
         let codec = LengthDelimitedCodec::builder()
             .max_frame_length(MAX_PROTOCOL_FRAME_BYTES)
             .new_codec();
@@ -372,9 +373,10 @@ fn remote_error<T>(code: EngineErrorCode, message: String) -> KvResult<T> {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
+    use tokio::net::TcpListener;
 
     use super::{
-        parse_ack_response, parse_del_response, parse_detailed_stats_response,
+        KvClient, parse_ack_response, parse_del_response, parse_detailed_stats_response,
         parse_exists_response, parse_get_response, parse_ping_response, parse_stats_response,
         take_request_id, validate_response_header,
     };
@@ -396,6 +398,24 @@ mod tests {
             result,
             Err(KvError::Protocol(message)) if message == expected
         ));
+    }
+
+    #[tokio::test]
+    async fn connect_enables_tcp_nodelay() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind client test listener");
+        let address = listener.local_addr().expect("client test address");
+        let endpoint = address.to_string();
+        let (client, accepted) = tokio::join!(
+            KvClient::connect(&endpoint, EngineTarget::Hot),
+            listener.accept()
+        );
+        let client = client.expect("connect client");
+        let (accepted, _) = accepted.expect("accept client");
+
+        assert!(client.framed.get_ref().nodelay().expect("read TCP_NODELAY"));
+        drop(accepted);
     }
 
     #[test]
