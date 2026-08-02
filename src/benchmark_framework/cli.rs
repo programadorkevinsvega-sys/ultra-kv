@@ -2752,15 +2752,19 @@ async fn prefill_dataset_parallel(
         "prefill-write",
         &format!("keys={} connections={worker_count}", keys.len()),
     );
-    let connections = open_parallel_connections(engine, worker_count, "prefill").await?;
-    let connections =
-        run_parallel_prefill_set(connections, Arc::clone(&keys), Arc::clone(&values)).await?;
+    let write_connections =
+        open_parallel_connections(engine, worker_count, "prefill write").await?;
+    run_parallel_prefill_set(write_connections, Arc::clone(&keys), Arc::clone(&values)).await?;
     progress.emit(
         "prefill-verify",
         &format!("keys={} connections={worker_count}", keys.len()),
     );
+    // A worker that finishes a large prefill early can exceed the server idle timeout while
+    // waiting for slower workers. Verification therefore starts with fresh connections.
+    let verification_connections =
+        open_parallel_connections(engine, worker_count, "prefill verification").await?;
     let indices = Arc::new((0..keys.len()).collect::<Vec<usize>>());
-    run_parallel_verification(connections, keys, values, indices, "prefill").await
+    run_parallel_verification(verification_connections, keys, values, indices, "prefill").await
 }
 
 fn effective_parallelism(requested: usize, work_items: usize) -> Result<usize> {
@@ -2792,7 +2796,7 @@ async fn run_parallel_prefill_set(
     connections: Vec<IndexedConnection>,
     keys: Arc<Vec<Vec<u8>>>,
     values: Arc<Vec<Vec<u8>>>,
-) -> Result<Vec<IndexedConnection>> {
+) -> Result<()> {
     let worker_count = connections.len();
     let start = Arc::new(Barrier::new(worker_count));
     let mut tasks = ConnectionTasks::new();
@@ -2812,7 +2816,9 @@ async fn run_parallel_prefill_set(
             Ok((worker_id, connection))
         });
     }
-    collect_connection_tasks(tasks, "parallel prefill SET").await
+    collect_connection_tasks(tasks, "parallel prefill SET")
+        .await
+        .map(drop)
 }
 
 async fn run_parallel_verification(
@@ -3972,14 +3978,27 @@ mod tests {
             })
             .collect::<Vec<IndexedConnection>>();
 
-        let connections =
-            run_parallel_prefill_set(connections, Arc::clone(&keys), Arc::clone(&values))
-                .await
-                .expect("parallel prefill");
+        run_parallel_prefill_set(connections, Arc::clone(&keys), Arc::clone(&values))
+            .await
+            .expect("parallel prefill");
         assert_eq!(used_workers.lock().await.len(), 4);
         assert_eq!(records.lock().await.len(), keys.len());
+        let verification_connections = (0..4)
+            .map(|worker_id| {
+                (
+                    worker_id,
+                    Box::new(ParallelMockConnection {
+                        worker_id,
+                        fail_set: false,
+                        corrupt_get: false,
+                        used_workers: Arc::clone(&used_workers),
+                        records: Arc::clone(&records),
+                    }) as Box<dyn EngineConnection>,
+                )
+            })
+            .collect::<Vec<IndexedConnection>>();
         run_parallel_verification(
-            connections,
+            verification_connections,
             Arc::clone(&keys),
             Arc::clone(&values),
             Arc::new((0..keys.len()).collect()),
