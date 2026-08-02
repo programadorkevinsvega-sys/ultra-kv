@@ -24,18 +24,17 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, info, info_span, warn};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::application::dashmap_engine::DashMapEngine;
 use crate::application::engine::KvEngine;
-use crate::application::use_cases::{EngineStats, KvUseCase};
+use crate::application::use_cases::EngineStats;
 use crate::domain::entities::storage::StorageClass;
 use crate::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, V2_MAX_PIPELINE_BYTES, V2_MAX_PIPELINE_OPS, decode,
-    decode_v2_envelope, encode_into, encode_v2_envelope,
+    MAX_PROTOCOL_FRAME_BYTES, V1_MAX_PIPELINE_BYTES, V1_MAX_PIPELINE_OPS, decode,
+    decode_v1_envelope, encode_into, encode_v1_envelope,
 };
 use crate::interfaces::dto::engine_messages::{
     BorrowedEngineRequest, EngineErrorCode, EngineResponse, engine_error_response,
 };
-use crate::interfaces::dto::messages::{BorrowedRequest, DetailedEngineStats, Response};
+use crate::interfaces::dto::messages::DetailedEngineStats;
 use crate::shared::atomic::AlignedAtomicU64;
 use crate::shared::engine_target::EngineTarget;
 use crate::shared::error::KvError;
@@ -59,15 +58,6 @@ pub const TCP_REQUEST_DURATION_BUCKETS_SECONDS: [f64; 14] = [
     0.000_05, 0.000_1, 0.000_25, 0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
     1.0,
 ];
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TcpProtocolMode {
-    #[default]
-    LegacyV1,
-    TargetedV2 {
-        target: EngineTarget,
-    },
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct TcpServerConfig {
     pub max_connections: usize,
@@ -75,9 +65,9 @@ pub struct TcpServerConfig {
     pub idle_timeout: Duration,
     pub io_timeout: Duration,
     pub shutdown_grace: Duration,
-    pub v2_pipeline_max_ops: usize,
-    pub v2_pipeline_max_bytes: usize,
-    pub v2_pipeline_max_duration: Duration,
+    pub v1_pipeline_max_ops: usize,
+    pub v1_pipeline_max_bytes: usize,
+    pub v1_pipeline_max_duration: Duration,
     pub busy_poll_duration: Duration,
     pub metrics_enabled: bool,
     pub external_telemetry_enabled: bool,
@@ -91,9 +81,9 @@ impl Default for TcpServerConfig {
             idle_timeout: Duration::from_secs(30),
             io_timeout: Duration::from_secs(5),
             shutdown_grace: Duration::from_secs(10),
-            v2_pipeline_max_ops: 64,
-            v2_pipeline_max_bytes: 16 * 1024 * 1024,
-            v2_pipeline_max_duration: Duration::from_millis(1),
+            v1_pipeline_max_ops: 64,
+            v1_pipeline_max_bytes: 16 * 1024 * 1024,
+            v1_pipeline_max_duration: Duration::from_millis(1),
             busy_poll_duration: Duration::ZERO,
             metrics_enabled: false,
             external_telemetry_enabled: false,
@@ -133,30 +123,30 @@ impl TcpServerConfig {
                 "shutdown_grace must be > 0",
             ));
         }
-        if self.v2_pipeline_max_ops == 0 || self.v2_pipeline_max_ops > V2_MAX_PIPELINE_OPS {
+        if self.v1_pipeline_max_ops == 0 || self.v1_pipeline_max_ops > V1_MAX_PIPELINE_OPS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "v2_pipeline_max_ops must be between 1 and 4096",
+                "v1_pipeline_max_ops must be between 1 and 4096",
             ));
         }
-        if self.v2_pipeline_max_bytes < self.max_frame_bytes.saturating_add(size_of::<u32>()) {
+        if self.v1_pipeline_max_bytes < self.max_frame_bytes.saturating_add(size_of::<u32>()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "v2_pipeline_max_bytes must fit at least one maximum-sized frame",
+                "v1_pipeline_max_bytes must fit at least one maximum-sized frame",
             ));
         }
-        if self.v2_pipeline_max_bytes > V2_MAX_PIPELINE_BYTES {
+        if self.v1_pipeline_max_bytes > V1_MAX_PIPELINE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "v2_pipeline_max_bytes exceeds the protocol pipeline limit",
+                "v1_pipeline_max_bytes exceeds the protocol pipeline limit",
             ));
         }
-        if self.v2_pipeline_max_duration.is_zero()
-            || self.v2_pipeline_max_duration > self.io_timeout
+        if self.v1_pipeline_max_duration.is_zero()
+            || self.v1_pipeline_max_duration > self.io_timeout
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "v2_pipeline_max_duration must be positive and not exceed io_timeout",
+                "v1_pipeline_max_duration must be positive and not exceed io_timeout",
             ));
         }
         if self.busy_poll_duration > Duration::from_micros(TCP_BUSY_POLL_MAX_MICROS) {
@@ -197,12 +187,12 @@ pub struct TcpServerStats {
     pub timeouts: u64,
     pub bytes_received: u64,
     pub bytes_sent: u64,
-    pub v2_batches: u64,
-    pub v2_batch_errors: u64,
-    pub v2_batch_operations: u64,
-    pub v2_batch_operations_max: u64,
-    pub v2_batch_bytes: u64,
-    pub v2_batch_bytes_max: u64,
+    pub v1_batches: u64,
+    pub v1_batch_errors: u64,
+    pub v1_batch_operations: u64,
+    pub v1_batch_operations_max: u64,
+    pub v1_batch_bytes: u64,
+    pub v1_batch_bytes_max: u64,
     pub request_latency_total_us: u64,
     pub request_latency_max_us: u64,
     pub operations: [TcpOperationStats; TCP_OPERATIONS.len()],
@@ -245,11 +235,11 @@ impl TcpOperationMetrics {
 struct TcpOtelMetrics {
     requests: Counter<u64>,
     request_duration: Histogram<f64>,
-    v2_batches: Counter<u64>,
-    v2_batch_operations: Histogram<u64>,
-    v2_batch_bytes: Histogram<u64>,
-    v2_batch_success: [KeyValue; 1],
-    v2_batch_error: [KeyValue; 1],
+    v1_batches: Counter<u64>,
+    v1_batch_operations: Histogram<u64>,
+    v1_batch_bytes: Histogram<u64>,
+    v1_batch_success: [KeyValue; 1],
+    v1_batch_error: [KeyValue; 1],
     operation_attributes: [TcpOtelOperationAttributes; TCP_OPERATIONS.len()],
 }
 
@@ -273,21 +263,21 @@ impl TcpOtelMetrics {
                 .with_unit("s")
                 .with_boundaries(TCP_REQUEST_DURATION_BUCKETS_SECONDS.to_vec())
                 .build(),
-            v2_batches: meter
-                .u64_counter("ultrakv_tcp_v2_batches")
-                .with_description("Completed UltraKV protocol v2 response batches")
+            v1_batches: meter
+                .u64_counter("ultrakv_tcp_v1_batches")
+                .with_description("Completed UltraKV protocol v1 response batches")
                 .build(),
-            v2_batch_operations: meter
-                .u64_histogram("ultrakv_tcp_v2_batch_operations")
-                .with_description("Operations included in each protocol v2 response batch")
+            v1_batch_operations: meter
+                .u64_histogram("ultrakv_tcp_v1_batch_operations")
+                .with_description("Operations included in each protocol v1 response batch")
                 .build(),
-            v2_batch_bytes: meter
-                .u64_histogram("ultrakv_tcp_v2_batch_bytes")
-                .with_description("Encoded payload bytes in each protocol v2 response batch")
+            v1_batch_bytes: meter
+                .u64_histogram("ultrakv_tcp_v1_batch_bytes")
+                .with_description("Encoded payload bytes in each protocol v1 response batch")
                 .with_unit("By")
                 .build(),
-            v2_batch_success: [KeyValue::new("result", "success")],
-            v2_batch_error: [KeyValue::new("result", "error")],
+            v1_batch_success: [KeyValue::new("result", "success")],
+            v1_batch_error: [KeyValue::new("result", "error")],
             operation_attributes: array::from_fn(|index| {
                 let operation = TCP_OPERATIONS[index];
                 TcpOtelOperationAttributes {
@@ -317,15 +307,15 @@ impl TcpOtelMetrics {
             .record(elapsed.as_secs_f64(), &attributes.duration);
     }
 
-    fn observe_v2_batch(&self, operations: u64, bytes: u64, failed: bool) {
+    fn observe_v1_batch(&self, operations: u64, bytes: u64, failed: bool) {
         let attributes = if failed {
-            &self.v2_batch_error
+            &self.v1_batch_error
         } else {
-            &self.v2_batch_success
+            &self.v1_batch_success
         };
-        self.v2_batches.add(1, attributes);
-        self.v2_batch_operations.record(operations, &[]);
-        self.v2_batch_bytes.record(bytes, &[]);
+        self.v1_batches.add(1, attributes);
+        self.v1_batch_operations.record(operations, &[]);
+        self.v1_batch_bytes.record(bytes, &[]);
     }
 }
 
@@ -341,12 +331,12 @@ struct TcpServerMetrics {
     timeouts: AlignedAtomicU64,
     bytes_received: AlignedAtomicU64,
     bytes_sent: AlignedAtomicU64,
-    v2_batches: AlignedAtomicU64,
-    v2_batch_errors: AlignedAtomicU64,
-    v2_batch_operations: AlignedAtomicU64,
-    v2_batch_operations_max: AlignedAtomicU64,
-    v2_batch_bytes: AlignedAtomicU64,
-    v2_batch_bytes_max: AlignedAtomicU64,
+    v1_batches: AlignedAtomicU64,
+    v1_batch_errors: AlignedAtomicU64,
+    v1_batch_operations: AlignedAtomicU64,
+    v1_batch_operations_max: AlignedAtomicU64,
+    v1_batch_bytes: AlignedAtomicU64,
+    v1_batch_bytes_max: AlignedAtomicU64,
     request_latency_total_us: AlignedAtomicU64,
     request_latency_max_us: AlignedAtomicU64,
     operations: [TcpOperationMetrics; TCP_OPERATIONS.len()],
@@ -366,12 +356,12 @@ impl TcpServerMetrics {
             timeouts: AlignedAtomicU64::new(0),
             bytes_received: AlignedAtomicU64::new(0),
             bytes_sent: AlignedAtomicU64::new(0),
-            v2_batches: AlignedAtomicU64::new(0),
-            v2_batch_errors: AlignedAtomicU64::new(0),
-            v2_batch_operations: AlignedAtomicU64::new(0),
-            v2_batch_operations_max: AlignedAtomicU64::new(0),
-            v2_batch_bytes: AlignedAtomicU64::new(0),
-            v2_batch_bytes_max: AlignedAtomicU64::new(0),
+            v1_batches: AlignedAtomicU64::new(0),
+            v1_batch_errors: AlignedAtomicU64::new(0),
+            v1_batch_operations: AlignedAtomicU64::new(0),
+            v1_batch_operations_max: AlignedAtomicU64::new(0),
+            v1_batch_bytes: AlignedAtomicU64::new(0),
+            v1_batch_bytes_max: AlignedAtomicU64::new(0),
             request_latency_total_us: AlignedAtomicU64::new(0),
             request_latency_max_us: AlignedAtomicU64::new(0),
             operations: array::from_fn(|_| TcpOperationMetrics::new()),
@@ -391,12 +381,12 @@ impl TcpServerMetrics {
             timeouts: self.timeouts.get(),
             bytes_received: self.bytes_received.get(),
             bytes_sent: self.bytes_sent.get(),
-            v2_batches: self.v2_batches.get(),
-            v2_batch_errors: self.v2_batch_errors.get(),
-            v2_batch_operations: self.v2_batch_operations.get(),
-            v2_batch_operations_max: self.v2_batch_operations_max.get(),
-            v2_batch_bytes: self.v2_batch_bytes.get(),
-            v2_batch_bytes_max: self.v2_batch_bytes_max.get(),
+            v1_batches: self.v1_batches.get(),
+            v1_batch_errors: self.v1_batch_errors.get(),
+            v1_batch_operations: self.v1_batch_operations.get(),
+            v1_batch_operations_max: self.v1_batch_operations_max.get(),
+            v1_batch_bytes: self.v1_batch_bytes.get(),
+            v1_batch_bytes_max: self.v1_batch_bytes_max.get(),
             request_latency_total_us: self.request_latency_total_us.get(),
             request_latency_max_us: self.request_latency_max_us.get(),
             operations: array::from_fn(|index| {
@@ -483,30 +473,20 @@ impl TcpServerTelemetry {
         }
     }
 
-    fn observe_v2_batch(&self, operations: usize, bytes: u64, failed: bool) {
+    fn observe_v1_batch(&self, operations: usize, bytes: u64, failed: bool) {
         let operations = operations as u64;
         if let Some(metrics) = &self.metrics {
-            metrics.v2_batches.inc();
+            metrics.v1_batches.inc();
             if failed {
-                metrics.v2_batch_errors.inc();
+                metrics.v1_batch_errors.inc();
             }
-            metrics.v2_batch_operations.inc_by(operations);
-            metrics.v2_batch_operations_max.update_max(operations);
-            metrics.v2_batch_bytes.inc_by(bytes);
-            metrics.v2_batch_bytes_max.update_max(bytes);
+            metrics.v1_batch_operations.inc_by(operations);
+            metrics.v1_batch_operations_max.update_max(operations);
+            metrics.v1_batch_bytes.inc_by(bytes);
+            metrics.v1_batch_bytes_max.update_max(bytes);
         }
         if let Some(otel) = &self.otel {
-            otel.observe_v2_batch(operations, bytes, failed);
-        }
-    }
-
-    fn begin_request(&self) -> u64 {
-        if let Some(metrics) = &self.metrics {
-            metrics.requests.inc_and_get()
-        } else {
-            self.trace_sequence
-                .as_ref()
-                .map_or(0, |sequence| sequence.inc_and_get())
+            otel.observe_v1_batch(operations, bytes, failed);
         }
     }
 
@@ -533,73 +513,27 @@ impl TcpServerTelemetry {
     }
 }
 
-pub struct TcpKvServer<E = DashMapEngine> {
+pub struct TcpKvServer<E> {
     listener: TcpListener,
     engine: E,
     config: TcpServerConfig,
-    protocol_mode: TcpProtocolMode,
+    target: EngineTarget,
     telemetry: TcpServerTelemetry,
-}
-
-impl TcpKvServer<DashMapEngine> {
-    pub async fn bind(addr: &str, use_case: Arc<KvUseCase>) -> io::Result<Self> {
-        Self::bind_with_config(addr, use_case, TcpServerConfig::default()).await
-    }
-
-    pub async fn bind_with_config(
-        addr: &str,
-        use_case: Arc<KvUseCase>,
-        config: TcpServerConfig,
-    ) -> io::Result<Self> {
-        Self::bind_engine_with_config(addr, DashMapEngine::new(use_case), config).await
-    }
 }
 
 impl<E> TcpKvServer<E>
 where
     E: KvEngine + Clone + Send + 'static,
 {
-    pub async fn bind_engine(addr: &str, engine: E) -> io::Result<Self> {
-        Self::bind_engine_with_config(addr, engine, TcpServerConfig::default()).await
+    pub async fn bind(addr: &str, engine: E, target: EngineTarget) -> io::Result<Self> {
+        Self::bind_with_config(addr, engine, target, TcpServerConfig::default()).await
     }
 
-    pub async fn bind_engine_with_config(
-        addr: &str,
-        engine: E,
-        config: TcpServerConfig,
-    ) -> io::Result<Self> {
-        Self::bind_engine_with_protocol(addr, engine, config, TcpProtocolMode::LegacyV1).await
-    }
-
-    pub async fn bind_targeted_engine(
-        addr: &str,
-        engine: E,
-        target: EngineTarget,
-    ) -> io::Result<Self> {
-        Self::bind_targeted_engine_with_config(addr, engine, target, TcpServerConfig::default())
-            .await
-    }
-
-    pub async fn bind_targeted_engine_with_config(
+    pub async fn bind_with_config(
         addr: &str,
         engine: E,
         target: EngineTarget,
         config: TcpServerConfig,
-    ) -> io::Result<Self> {
-        Self::bind_engine_with_protocol(
-            addr,
-            engine,
-            config,
-            TcpProtocolMode::TargetedV2 { target },
-        )
-        .await
-    }
-
-    async fn bind_engine_with_protocol(
-        addr: &str,
-        engine: E,
-        config: TcpServerConfig,
-        protocol_mode: TcpProtocolMode,
     ) -> io::Result<Self> {
         let config = config.validate()?;
         #[cfg(target_os = "linux")]
@@ -617,7 +551,7 @@ where
             listener,
             engine,
             config,
-            protocol_mode,
+            target,
             telemetry: TcpServerTelemetry {
                 metrics,
                 otel,
@@ -658,7 +592,8 @@ where
             metrics_enabled = self.config.metrics_enabled,
             external_telemetry_enabled = self.config.external_telemetry_enabled,
             busy_poll_micros = self.config.busy_poll_duration.as_micros(),
-            protocol_mode = ?self.protocol_mode,
+            protocol = "native_v1",
+            target = %self.target,
             "ultra-kv tcp server listening"
         );
 
@@ -683,7 +618,7 @@ where
 
                     let engine = self.engine.clone();
                     let config = self.config;
-                    let protocol_mode = self.protocol_mode;
+                    let target = self.target;
                     let telemetry = telemetry.clone();
                     let shutdown = connection_shutdown.clone();
                     connections.spawn(async move {
@@ -694,7 +629,7 @@ where
                                 peer,
                                 connection_id,
                                 config,
-                                protocol_mode,
+                                target,
                                 telemetry,
                                 shutdown,
                             },
@@ -721,12 +656,12 @@ where
             request_errors = stats.request_errors,
             protocol_errors = stats.protocol_errors,
             timeouts = stats.timeouts,
-            v2_batches = stats.v2_batches,
-            v2_batch_errors = stats.v2_batch_errors,
-            v2_batch_operations = stats.v2_batch_operations,
-            v2_batch_operations_max = stats.v2_batch_operations_max,
-            v2_batch_bytes = stats.v2_batch_bytes,
-            v2_batch_bytes_max = stats.v2_batch_bytes_max,
+            v1_batches = stats.v1_batches,
+            v1_batch_errors = stats.v1_batch_errors,
+            v1_batch_operations = stats.v1_batch_operations,
+            v1_batch_operations_max = stats.v1_batch_operations_max,
+            v1_batch_bytes = stats.v1_batch_bytes,
+            v1_batch_bytes_max = stats.v1_batch_bytes_max,
             "tcp server stopped"
         );
         Ok(())
@@ -777,7 +712,7 @@ struct ConnectionContext {
     peer: SocketAddr,
     connection_id: u64,
     config: TcpServerConfig,
-    protocol_mode: TcpProtocolMode,
+    target: EngineTarget,
     telemetry: TcpServerTelemetry,
     shutdown: CancellationToken,
 }
@@ -893,7 +828,7 @@ where
         peer,
         connection_id,
         config,
-        protocol_mode,
+        target,
         telemetry,
         shutdown,
     } = context;
@@ -903,11 +838,11 @@ where
     };
     let result = if telemetry.external_telemetry_enabled() {
         let span = info_span!("tcp.connection", connection_id, %peer);
-        handle_connection(stream, engine, config, protocol_mode, telemetry, shutdown)
+        handle_connection(stream, engine, config, target, telemetry, shutdown)
             .instrument(span)
             .await
     } else {
-        handle_connection(stream, engine, config, protocol_mode, telemetry, shutdown).await
+        handle_connection(stream, engine, config, target, telemetry, shutdown).await
     };
     drop(active_guard);
     result
@@ -927,7 +862,7 @@ async fn handle_connection<S, E>(
     stream: S,
     mut engine: E,
     config: TcpServerConfig,
-    protocol_mode: TcpProtocolMode,
+    target: EngineTarget,
     telemetry: TcpServerTelemetry,
     shutdown: CancellationToken,
 ) -> io::Result<()>
@@ -942,53 +877,19 @@ where
     let mut out_buffer = BytesMut::with_capacity(2_048);
     let mut envelope_buffer = BytesMut::with_capacity(2_048);
 
-    if let TcpProtocolMode::TargetedV2 { target } = protocol_mode {
-        return handle_targeted_v2_connection(
-            &mut framed,
-            &mut engine,
-            &mut out_buffer,
-            &mut envelope_buffer,
-            TargetedConnectionContext {
-                config,
-                endpoint_target: target,
-                telemetry: &telemetry,
-                shutdown: &shutdown,
-            },
-        )
-        .await;
-    }
-
-    loop {
-        let next_frame = tokio::select! {
-            _ = shutdown.cancelled() => return Ok(()),
-            result = timeout(config.idle_timeout, framed.next()) => result,
-        };
-
-        let frame = match next_frame {
-            Err(_) => {
-                telemetry.timeout();
-                report_idle_timeout();
-                return Ok(());
-            }
-            Ok(None) => return Ok(()),
-            Ok(Some(Err(err))) => {
-                telemetry.protocol_error();
-                return Err(err);
-            }
-            Ok(Some(Ok(frame))) => frame,
-        };
-
-        telemetry.bytes_received(frame.len() as u64);
-        process_legacy_frame(
-            &mut framed,
-            &mut engine,
-            frame.as_ref(),
-            &mut out_buffer,
+    handle_native_v1_connection(
+        &mut framed,
+        &mut engine,
+        &mut out_buffer,
+        &mut envelope_buffer,
+        TargetedConnectionContext {
             config,
-            &telemetry,
-        )
-        .await?;
-    }
+            endpoint_target: target,
+            telemetry: &telemetry,
+            shutdown: &shutdown,
+        },
+    )
+    .await
 }
 
 struct PendingRequestObservation {
@@ -1005,7 +906,7 @@ struct TargetedConnectionContext<'context> {
     shutdown: &'context CancellationToken,
 }
 
-async fn handle_targeted_v2_connection<S, E>(
+async fn handle_native_v1_connection<S, E>(
     framed: &mut Framed<S, LengthDelimitedCodec>,
     engine: &mut E,
     payload_buffer: &mut BytesMut,
@@ -1085,7 +986,7 @@ where
             let framed_bytes = size_of::<u32>().saturating_add(envelope_buffer.len());
             if batch_ops > 0
                 && framed.write_buffer().len().saturating_add(framed_bytes)
-                    > config.v2_pipeline_max_bytes
+                    > config.v1_pipeline_max_bytes
             {
                 flush_targeted_batch(
                     framed,
@@ -1131,9 +1032,9 @@ where
                 observations.push(observation);
             }
 
-            if batch_ops >= config.v2_pipeline_max_ops
-                || framed.write_buffer().len() >= config.v2_pipeline_max_bytes
-                || batch_started.elapsed() >= config.v2_pipeline_max_duration
+            if batch_ops >= config.v1_pipeline_max_ops
+                || framed.write_buffer().len() >= config.v1_pipeline_max_bytes
+                || batch_started.elapsed() >= config.v1_pipeline_max_duration
             {
                 break;
             }
@@ -1172,73 +1073,6 @@ where
     }
 }
 
-async fn process_legacy_frame<S, E>(
-    framed: &mut Framed<S, LengthDelimitedCodec>,
-    engine: &mut E,
-    frame: &[u8],
-    out_buffer: &mut BytesMut,
-    config: TcpServerConfig,
-    telemetry: &TcpServerTelemetry,
-) -> io::Result<()>
-where
-    S: AsyncWrite + Unpin + Send,
-    E: KvEngine + Send,
-{
-    let request_started = Instant::now();
-    let request = match decode::<BorrowedRequest<'_>>(frame) {
-        Ok(request) => request,
-        Err(err) => {
-            telemetry.protocol_error();
-            report_invalid_protocol(&err);
-            return send_response(
-                framed,
-                out_buffer,
-                Response::Error {
-                    message: "invalid protocol payload".to_string(),
-                },
-                config.io_timeout,
-                telemetry,
-            )
-            .await;
-        }
-    };
-
-    let request_id = telemetry.begin_request();
-    let operation_index = operation_index(&request);
-    let operation = TCP_OPERATIONS[operation_index];
-    let request_span = request_span(
-        telemetry.external_telemetry_enabled(),
-        request_id,
-        operation,
-        frame.len(),
-    );
-    let response = if let Some(span) = request_span.as_ref() {
-        timeout(
-            config.io_timeout,
-            handle_request(engine, request).instrument(span.clone()),
-        )
-        .await
-        .ok()
-    } else {
-        timeout(config.io_timeout, handle_request(engine, request))
-            .await
-            .ok()
-    };
-    let response = response_or_timeout(response, telemetry);
-    let response_failed = matches!(response, Response::Error { .. });
-    let send_result =
-        send_response(framed, out_buffer, response, config.io_timeout, telemetry).await;
-    observe_request_result(
-        telemetry,
-        request_span.as_ref(),
-        operation_index,
-        request_started,
-        response_failed,
-        send_result.is_err(),
-    );
-    send_result
-}
-
 struct TargetedBuffers<'buffer> {
     payload: &'buffer mut BytesMut,
     envelope: &'buffer mut BytesMut,
@@ -1265,7 +1099,7 @@ where
         telemetry,
     } = context;
     let request_started = Instant::now();
-    let envelope = match decode_v2_envelope(frame) {
+    let envelope = match decode_v1_envelope(frame) {
         Ok(envelope) => envelope,
         Err(err) => {
             telemetry.protocol_error();
@@ -1410,18 +1244,6 @@ fn record_trace_id(span: &tracing::Span, trace_id: opentelemetry::trace::TraceId
     }
 }
 
-fn response_or_timeout(response: Option<Response>, telemetry: &TcpServerTelemetry) -> Response {
-    match response {
-        Some(response) => response,
-        None => {
-            telemetry.timeout();
-            Response::Error {
-                message: "request timed out".to_string(),
-            }
-        }
-    }
-}
-
 fn engine_response_or_timeout(
     response: Option<EngineResponse>,
     telemetry: &TcpServerTelemetry,
@@ -1458,26 +1280,6 @@ fn report_invalid_protocol(error: &KvError) {
     warn!(error = %error, "invalid protocol payload");
 }
 
-async fn send_response<S>(
-    framed: &mut Framed<S, LengthDelimitedCodec>,
-    out_buffer: &mut BytesMut,
-    response: Response,
-    io_timeout: Duration,
-    telemetry: &TcpServerTelemetry,
-) -> io::Result<()>
-where
-    S: AsyncWrite + Unpin + Send,
-{
-    encode_into(&response, out_buffer).map_err(io::Error::other)?;
-    let max_frame_bytes = framed.codec().max_frame_length();
-    let encoded_len = append_length_delimited_frame(
-        framed.write_buffer_mut(),
-        max_frame_bytes,
-        out_buffer.as_ref(),
-    )?;
-    send_encoded_response(framed.flush(), encoded_len, io_timeout, telemetry).await
-}
-
 struct TargetedResponse {
     target: EngineTarget,
     request_id: u64,
@@ -1490,7 +1292,7 @@ fn prepare_targeted_response(
     targeted: TargetedResponse,
 ) -> io::Result<()> {
     encode_into(&targeted.response, payload_buffer).map_err(io::Error::other)?;
-    encode_v2_envelope(
+    encode_v1_envelope(
         targeted.target,
         targeted.request_id,
         0,
@@ -1518,7 +1320,7 @@ where
     let send_result =
         send_encoded_response(framed.flush(), encoded_payload_bytes, io_timeout, telemetry).await;
     let send_failed = send_result.is_err();
-    telemetry.observe_v2_batch(batch_operations, encoded_payload_bytes, send_failed);
+    telemetry.observe_v1_batch(batch_operations, encoded_payload_bytes, send_failed);
     for observation in observations.drain(..) {
         observe_pending_request(telemetry, observation, send_failed);
     }
@@ -1582,18 +1384,6 @@ async fn send_encoded_response(
                 "response write timed out",
             ))
         }
-    }
-}
-
-fn operation_index(request: &BorrowedRequest<'_>) -> usize {
-    match request {
-        BorrowedRequest::Ping => 0,
-        BorrowedRequest::Get { .. } => 1,
-        BorrowedRequest::Set { .. } => 2,
-        BorrowedRequest::Del { .. } => 3,
-        BorrowedRequest::SetPolicy { .. } => 5,
-        BorrowedRequest::Stats => 6,
-        BorrowedRequest::DetailedStats => 7,
     }
 }
 
@@ -1679,62 +1469,6 @@ const fn storage_class_for_target(target: EngineTarget) -> StorageClass {
     }
 }
 
-async fn handle_request<E>(engine: &mut E, request: BorrowedRequest<'_>) -> Response
-where
-    E: KvEngine,
-{
-    match request {
-        BorrowedRequest::Ping => Response::Pong,
-        BorrowedRequest::Get { key } => match engine.get(key).await {
-            Ok(value) => Response::Value { value },
-            Err(err) => error_response(err),
-        },
-        BorrowedRequest::Set {
-            key,
-            value,
-            ttl_ms,
-            class,
-        } => match engine.set(key, value, ttl_ms, class).await {
-            Ok(()) => Response::Ack,
-            Err(err) => error_response(err),
-        },
-        BorrowedRequest::Del { key } => match engine.delete(key).await {
-            Ok(existed) => Response::Deleted { existed },
-            Err(err) => error_response(err),
-        },
-        BorrowedRequest::SetPolicy { key, class } => match engine.set_policy(key, class).await {
-            Ok(found) => {
-                if found {
-                    Response::Ack
-                } else {
-                    Response::Error {
-                        message: "key not found".to_string(),
-                    }
-                }
-            }
-            Err(err) => error_response(err),
-        },
-        BorrowedRequest::Stats => {
-            let stats = engine.stats();
-            Response::Stats {
-                hits: stats.hits,
-                misses: stats.misses,
-                evictions: stats.evictions,
-                promotions: stats.promotions,
-                disk_reads: stats.disk_reads,
-                disk_writes: stats.disk_writes,
-                items: stats.items,
-            }
-        }
-        BorrowedRequest::DetailedStats => {
-            let stats = engine.stats();
-            Response::DetailedStats {
-                stats: detailed_stats(stats),
-            }
-        }
-    }
-}
-
 fn detailed_stats(stats: EngineStats) -> DetailedEngineStats {
     DetailedEngineStats {
         hits: stats.hits,
@@ -1772,17 +1506,6 @@ fn detailed_stats(stats: EngineStats) -> DetailedEngineStats {
     }
 }
 
-fn error_response(err: KvError) -> Response {
-    let message = match &err {
-        KvError::InvalidRequest(message) => format!("invalid request: {message}"),
-        _ => {
-            error!(error = %err, "request execution failed");
-            "request failed".to_string()
-        }
-    };
-    Response::Error { message }
-}
-
 #[cfg(test)]
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
@@ -1811,15 +1534,14 @@ mod tests {
     use super::validate_linux_busy_poll_budget;
     use super::{
         ConnectionContext, PendingRequestObservation, TCP_OPERATIONS,
-        TCP_REQUEST_DURATION_BUCKETS_SECONDS, TcpKvServer, TcpOtelMetrics, TcpProtocolMode,
-        TcpServerConfig, TcpServerMetrics, TcpServerStats, TcpServerTelemetry,
-        append_length_delimited_frame, configure_busy_poll, drain_connections,
-        engine_error_response, engine_operation_future_can_yield, engine_operation_index,
-        error_response, flush_targeted_batch, handle_connection, handle_request,
-        observe_connection_result, observe_optional_connection_result, record_trace_id,
-        report_connection_cancelled, report_connection_drain_timeout, report_connection_rejected,
-        report_idle_timeout, report_invalid_protocol, request_span, response_or_timeout,
-        run_connection_after_setup, send_encoded_response, send_response,
+        TCP_REQUEST_DURATION_BUCKETS_SECONDS, TcpKvServer, TcpOtelMetrics, TcpServerConfig,
+        TcpServerMetrics, TcpServerStats, TcpServerTelemetry, append_length_delimited_frame,
+        configure_busy_poll, drain_connections, engine_error_response,
+        engine_operation_future_can_yield, engine_operation_index, flush_targeted_batch,
+        handle_connection, observe_connection_result, observe_optional_connection_result,
+        record_trace_id, report_connection_cancelled, report_connection_drain_timeout,
+        report_connection_rejected, report_idle_timeout, report_invalid_protocol, request_span,
+        run_connection_after_setup, send_encoded_response,
     };
     use crate::application::dashmap_engine::DashMapEngine;
     use crate::application::use_cases::KvUseCase;
@@ -1828,14 +1550,15 @@ mod tests {
     use crate::infrastructure::disk::BitcaskDiskRepository;
     use crate::infrastructure::memory::{DashMapCacheRepository, HotEngine};
     use crate::infrastructure::protocol::{
-        MAX_PROTOCOL_FRAME_BYTES, V2_MAX_PIPELINE_BYTES, V2_MAX_PIPELINE_OPS, encode,
+        MAX_PROTOCOL_FRAME_BYTES, V1_MAX_PIPELINE_BYTES, V1_MAX_PIPELINE_OPS, encode,
+        encode_v1_envelope,
     };
     use crate::interfaces::dto::engine_messages::{
-        BorrowedEngineRequest, EngineErrorCode, EngineResponse,
+        BorrowedEngineRequest, EngineErrorCode, EngineRequest, EngineResponse,
     };
-    use crate::interfaces::dto::messages::{BorrowedRequest, Request, Response};
     use crate::sdk::client::KvClient;
     use crate::shared::atomic::AlignedAtomicU64;
+    use crate::shared::engine_target::EngineTarget;
     use crate::shared::error::KvError;
     #[cfg(target_os = "linux")]
     use std::os::fd::RawFd;
@@ -1892,12 +1615,12 @@ mod tests {
     }
 
     #[test]
-    fn tcp_v2_pipeline_configuration_accepts_exact_limits_and_rejects_every_boundary() {
+    fn tcp_v1_pipeline_configuration_accepts_exact_limits_and_rejects_every_boundary() {
         let valid = TcpServerConfig {
             max_frame_bytes: MAX_PROTOCOL_FRAME_BYTES,
-            v2_pipeline_max_ops: V2_MAX_PIPELINE_OPS,
-            v2_pipeline_max_bytes: V2_MAX_PIPELINE_BYTES,
-            v2_pipeline_max_duration: Duration::from_secs(5),
+            v1_pipeline_max_ops: V1_MAX_PIPELINE_OPS,
+            v1_pipeline_max_bytes: V1_MAX_PIPELINE_BYTES,
+            v1_pipeline_max_duration: Duration::from_secs(5),
             io_timeout: Duration::from_secs(5),
             ..TcpServerConfig::default()
         };
@@ -1905,27 +1628,27 @@ mod tests {
 
         for invalid in [
             TcpServerConfig {
-                v2_pipeline_max_ops: 0,
+                v1_pipeline_max_ops: 0,
                 ..valid
             },
             TcpServerConfig {
-                v2_pipeline_max_ops: V2_MAX_PIPELINE_OPS + 1,
+                v1_pipeline_max_ops: V1_MAX_PIPELINE_OPS + 1,
                 ..valid
             },
             TcpServerConfig {
-                v2_pipeline_max_bytes: MAX_PROTOCOL_FRAME_BYTES + 3,
+                v1_pipeline_max_bytes: MAX_PROTOCOL_FRAME_BYTES + 3,
                 ..valid
             },
             TcpServerConfig {
-                v2_pipeline_max_bytes: V2_MAX_PIPELINE_BYTES + 1,
+                v1_pipeline_max_bytes: V1_MAX_PIPELINE_BYTES + 1,
                 ..valid
             },
             TcpServerConfig {
-                v2_pipeline_max_duration: Duration::ZERO,
+                v1_pipeline_max_duration: Duration::ZERO,
                 ..valid
             },
             TcpServerConfig {
-                v2_pipeline_max_duration: Duration::from_secs(6),
+                v1_pipeline_max_duration: Duration::from_secs(6),
                 ..valid
             },
             TcpServerConfig {
@@ -2084,7 +1807,13 @@ mod tests {
             external_telemetry_enabled: true,
             ..TcpServerConfig::default()
         };
-        let server = TcpKvServer::bind_with_config("127.0.0.1:0", use_case, config).await?;
+        let server = TcpKvServer::bind_with_config(
+            "127.0.0.1:0",
+            DashMapEngine::new(use_case),
+            EngineTarget::Hot,
+            config,
+        )
+        .await?;
         let address = server.local_addr()?.to_string();
         let telemetry = server.telemetry();
         let shutdown = CancellationToken::new();
@@ -2092,7 +1821,7 @@ mod tests {
         let server_task =
             tokio::spawn(async move { server.run_until(server_shutdown.cancelled()).await });
 
-        let mut client = KvClient::connect(&address).await?;
+        let mut client = KvClient::connect(&address, EngineTarget::Hot).await?;
         client.ping().await?;
         drop(client);
         shutdown.cancel();
@@ -2199,7 +1928,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn targeted_v2_batch_write_failure_is_observable_and_drains_pending_requests()
+    async fn targeted_v1_batch_write_failure_is_observable_and_drains_pending_requests()
     -> Result<(), Box<dyn std::error::Error>> {
         let telemetry = TcpServerTelemetry {
             metrics: Some(Arc::new(TcpServerMetrics::new())),
@@ -2220,7 +1949,7 @@ mod tests {
             &telemetry,
         )
         .await?;
-        assert_eq!(telemetry.snapshot().v2_batches, 0);
+        assert_eq!(telemetry.snapshot().v1_batches, 0);
 
         framed.write_buffer_mut().extend_from_slice(b"response");
         telemetry.record_request_started();
@@ -2239,17 +1968,17 @@ mod tests {
             &telemetry,
         )
         .await
-        .expect_err("injected v2 batch write failure must propagate");
+        .expect_err("injected v1 batch write failure must propagate");
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert!(observations.is_empty());
 
         let stats = telemetry.snapshot();
-        assert_eq!(stats.v2_batches, 1);
-        assert_eq!(stats.v2_batch_errors, 1);
-        assert_eq!(stats.v2_batch_operations, 1);
-        assert_eq!(stats.v2_batch_operations_max, 1);
-        assert_eq!(stats.v2_batch_bytes, 8);
-        assert_eq!(stats.v2_batch_bytes_max, 8);
+        assert_eq!(stats.v1_batches, 1);
+        assert_eq!(stats.v1_batch_errors, 1);
+        assert_eq!(stats.v1_batch_operations, 1);
+        assert_eq!(stats.v1_batch_operations_max, 1);
+        assert_eq!(stats.v1_batch_bytes, 8);
+        assert_eq!(stats.v1_batch_bytes_max, 8);
         assert_eq!(stats.requests, 1);
         assert_eq!(stats.request_errors, 1);
         assert_eq!(stats.operations[1].requests, 1);
@@ -2266,9 +1995,14 @@ mod tests {
             ..TcpServerConfig::default()
         };
         assert!(
-            TcpKvServer::bind_with_config("127.0.0.1:0", Arc::clone(&use_case), invalid)
-                .await
-                .is_err()
+            TcpKvServer::bind_with_config(
+                "127.0.0.1:0",
+                DashMapEngine::new(Arc::clone(&use_case)),
+                EngineTarget::Hot,
+                invalid,
+            )
+            .await
+            .is_err()
         );
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -2291,7 +2025,7 @@ mod tests {
                 peer,
                 connection_id: 1,
                 config: TcpServerConfig::default(),
-                protocol_mode: TcpProtocolMode::LegacyV1,
+                target: EngineTarget::Hot,
                 telemetry: telemetry.clone(),
                 shutdown: CancellationToken::new(),
             },
@@ -2302,32 +2036,13 @@ mod tests {
         drop(permit);
         drop(client);
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let client = TcpStream::connect(listener.local_addr()?).await?;
-        let (server_stream, _) = listener.accept().await?;
-        let mut framed = Framed::new(server_stream, LengthDelimitedCodec::new());
-        let mut out = BytesMut::new();
-        let oversized = Response::Value {
-            value: Some(Bytes::from(vec![0; MAX_PROTOCOL_FRAME_BYTES + 1]).into()),
-        };
-        assert!(
-            send_response(
-                &mut framed,
-                &mut out,
-                oversized,
-                Duration::from_secs(1),
-                &telemetry,
-            )
-            .await
-            .is_err()
-        );
-        drop(client);
-
+        let mut malformed_request = BytesMut::new();
+        encode_v1_envelope(EngineTarget::Hot, 1, 0, b"invalid", &mut malformed_request)?;
         let error = handle_connection(
-            MalformedReadBrokenWrite::new(b"invalid"),
+            MalformedReadBrokenWrite::new(&malformed_request),
             DashMapEngine::new(use_case),
             TcpServerConfig::default(),
-            TcpProtocolMode::LegacyV1,
+            EngineTarget::Hot,
             telemetry.clone(),
             CancellationToken::new(),
         )
@@ -2398,7 +2113,8 @@ mod tests {
             .await?;
         let server = TcpKvServer::bind_with_config(
             "127.0.0.1:0",
-            Arc::clone(&use_case),
+            DashMapEngine::new(Arc::clone(&use_case)),
+            EngineTarget::Hot,
             TcpServerConfig {
                 metrics_enabled: true,
                 ..TcpServerConfig::default()
@@ -2421,9 +2137,16 @@ mod tests {
         let stream = TcpStream::connect(addr).await?;
         set_receive_buffer(&stream, 1_024)?;
         let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
-        framed
-            .send(encode(&Request::Get { key: large_key })?)
-            .await?;
+        let payload = encode(&EngineRequest::Get { key: large_key })?;
+        let mut request_frame = BytesMut::new();
+        encode_v1_envelope(
+            EngineTarget::Hot,
+            1,
+            0,
+            payload.as_ref(),
+            &mut request_frame,
+        )?;
+        framed.send(request_frame.freeze()).await?;
         timeout(Duration::from_secs(1), async {
             while telemetry.snapshot().requests == 0 {
                 tokio::task::yield_now().await;
@@ -2468,7 +2191,12 @@ mod tests {
     async fn server_loop_propagates_listener_accept_failure()
     -> Result<(), Box<dyn std::error::Error>> {
         let (use_case, _directory) = tcp_fixture("tcp-accept-error").await?;
-        let server = TcpKvServer::bind("127.0.0.1:0", use_case).await?;
+        let server = TcpKvServer::bind(
+            "127.0.0.1:0",
+            DashMapEngine::new(use_case),
+            EngineTarget::Hot,
+        )
+        .await?;
         // SAFETY: shutdown does not close or transfer ownership of the listener
         // descriptor; TcpListener remains its sole owner and drops it normally.
         let result = unsafe { libc::shutdown(server.listener.as_raw_fd(), libc::SHUT_RDWR) };
@@ -2501,7 +2229,12 @@ mod tests {
             disk,
             policy,
         )?);
-        let server = TcpKvServer::bind("127.0.0.1:0", use_case).await?;
+        let server = TcpKvServer::bind(
+            "127.0.0.1:0",
+            DashMapEngine::new(use_case),
+            EngineTarget::Hot,
+        )
+        .await?;
 
         let task = tokio::spawn(server.run());
         tokio::task::yield_now().await;
@@ -2515,20 +2248,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timeout_send_trace_and_request_errors_are_typed()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn send_timeout_and_trace_errors_are_typed() -> Result<(), Box<dyn std::error::Error>> {
         let telemetry = TcpServerTelemetry {
             metrics: Some(Arc::new(TcpServerMetrics::new())),
             otel: None,
             tracing_enabled: false,
             trace_sequence: None,
         };
-        let response = response_or_timeout(Some(Response::Pong), &telemetry);
-        assert!(matches!(response, Response::Pong));
-        let response = response_or_timeout(None, &telemetry);
-        assert!(matches!(response, Response::Error { .. }));
-        assert_eq!(telemetry.snapshot().timeouts, 1);
-
         send_encoded_response(
             std::future::ready(Ok(())),
             7,
@@ -2564,48 +2290,6 @@ mod tests {
         record_trace_id(&span, TraceId::INVALID);
         record_trace_id(&span, TraceId::from_bytes([1; 16]));
 
-        let directory = tempfile::tempdir()?;
-        let disk = Arc::new(BitcaskDiskRepository::open(
-            &directory.path().join("tcp-errors.log"),
-        )?);
-        let policy: Arc<dyn StoragePolicy> = Arc::new(DefaultStoragePolicy);
-        let use_case = KvUseCase::new(Arc::new(DashMapCacheRepository::new()), disk, policy)?;
-        let mut engine = DashMapEngine::new(Arc::new(use_case));
-        assert!(matches!(
-            handle_request(&mut engine, BorrowedRequest::Del { key: b"" }).await,
-            Response::Error { .. }
-        ));
-        assert!(matches!(
-            handle_request(
-                &mut engine,
-                BorrowedRequest::SetPolicy {
-                    key: b"missing",
-                    class: StorageClass::Cold,
-                },
-            )
-            .await,
-            Response::Error { .. }
-        ));
-        assert!(matches!(
-            handle_request(
-                &mut engine,
-                BorrowedRequest::SetPolicy {
-                    key: b"",
-                    class: StorageClass::Cold,
-                },
-            )
-            .await,
-            Response::Error { .. }
-        ));
-
-        assert!(matches!(
-            error_response(KvError::InvalidRequest("fixture")),
-            Response::Error { ref message } if message.contains("invalid request")
-        ));
-        assert!(matches!(
-            error_response(KvError::Closed),
-            Response::Error { ref message } if message == "request failed"
-        ));
         Ok(())
     }
 }

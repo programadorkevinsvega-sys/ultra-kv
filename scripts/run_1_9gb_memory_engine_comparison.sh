@@ -291,8 +291,7 @@ run_scenario() {
   printf 'Output root: %s\n' "$output_relative"
   printf 'Memory acceptance target: %s bytes/key\n' "$TARGET_BYTES_PER_ENTRY"
 
-  if ! ULTRA_KV_BENCH_TARGETED_HOT=true \
-    cargo run --release -- benchmark \
+  if ! cargo run --release -- benchmark \
     --engines "$engine" \
     --scenarios "$scenario" \
     --dataset "$DATASET" \

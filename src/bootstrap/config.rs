@@ -9,8 +9,8 @@ use crate::infrastructure::disk::{
     BitcaskOptions, BitcaskWriteBackend, DirectIoConfig, DirectIoFallbackPolicy,
 };
 use crate::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, PROTOCOL_ENVELOPE_RESERVE_BYTES, V2_MAX_PIPELINE_BYTES,
-    V2_MAX_PIPELINE_OPS,
+    MAX_PROTOCOL_FRAME_BYTES, PROTOCOL_ENVELOPE_RESERVE_BYTES, V1_MAX_PIPELINE_BYTES,
+    V1_MAX_PIPELINE_OPS,
 };
 use crate::shared::capacity::{detect_memory_capacity, parse_byte_size, parse_memory_limit};
 use crate::shared::cpu::{
@@ -257,9 +257,17 @@ impl RuntimeEventInterval {
 impl RuntimeEngine {
     pub fn from_env() -> KvResult<Self> {
         load_dotenv()?;
-        let value = env::var("ULTRA_KV_ENGINE")
-            .map_err(|_| KvError::InvalidConfig("ULTRA_KV_ENGINE is required"))?;
-        Self::parse(&value)
+        Self::from_env_value(env::var("ULTRA_KV_ENGINE"))
+    }
+
+    fn from_env_value(value: Result<String, env::VarError>) -> KvResult<Self> {
+        match value {
+            Ok(value) => Self::parse(&value),
+            Err(env::VarError::NotPresent) => Ok(Self::Hot),
+            Err(env::VarError::NotUnicode(_)) => Err(KvError::InvalidConfig(
+                "ULTRA_KV_ENGINE must be valid UTF-8",
+            )),
+        }
     }
 
     pub fn parse(value: &str) -> KvResult<Self> {
@@ -291,9 +299,9 @@ pub struct HotServerConfig {
     pub tcp_idle_timeout_ms: u64,
     pub tcp_io_timeout_ms: u64,
     pub shutdown_grace_ms: u64,
-    pub tcp_v2_pipeline_max_ops: usize,
-    pub tcp_v2_pipeline_max_bytes: usize,
-    pub tcp_v2_pipeline_max_micros: u64,
+    pub tcp_v1_pipeline_max_ops: usize,
+    pub tcp_v1_pipeline_max_bytes: usize,
+    pub tcp_v1_pipeline_max_micros: u64,
     pub tcp_busy_poll_micros: u64,
     pub cache_max_entries: usize,
     pub cache_memory_limit_bytes: u64,
@@ -339,14 +347,14 @@ impl HotServerConfig {
                 "ULTRA_KV_SHUTDOWN_GRACE_MS",
                 "ULTRA_KV_SHUTDOWN_GRACE_MS must be u64",
             )?,
-            tcp_v2_pipeline_max_ops: required_env_parse(
-                "ULTRA_KV_TCP_V2_PIPELINE_MAX_OPS",
-                "ULTRA_KV_TCP_V2_PIPELINE_MAX_OPS must be usize",
+            tcp_v1_pipeline_max_ops: required_env_parse(
+                "ULTRA_KV_TCP_V1_PIPELINE_MAX_OPS",
+                "ULTRA_KV_TCP_V1_PIPELINE_MAX_OPS must be usize",
             )?,
-            tcp_v2_pipeline_max_bytes: required_byte_usize("ULTRA_KV_TCP_V2_PIPELINE_MAX_BYTES")?,
-            tcp_v2_pipeline_max_micros: required_env_parse(
-                "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS",
-                "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS must be u64",
+            tcp_v1_pipeline_max_bytes: required_byte_usize("ULTRA_KV_TCP_V1_PIPELINE_MAX_BYTES")?,
+            tcp_v1_pipeline_max_micros: required_env_parse(
+                "ULTRA_KV_TCP_V1_PIPELINE_MAX_MICROS",
+                "ULTRA_KV_TCP_V1_PIPELINE_MAX_MICROS must be u64",
             )?,
             tcp_busy_poll_micros: required_env_parse(
                 "ULTRA_KV_TCP_BUSY_POLL_MICROS",
@@ -392,20 +400,20 @@ impl HotServerConfig {
                 "HOT TCP limits and timeouts must be greater than zero",
             ));
         }
-        if self.tcp_v2_pipeline_max_ops == 0
-            || self.tcp_v2_pipeline_max_bytes == 0
-            || self.tcp_v2_pipeline_max_micros == 0
+        if self.tcp_v1_pipeline_max_ops == 0
+            || self.tcp_v1_pipeline_max_bytes == 0
+            || self.tcp_v1_pipeline_max_micros == 0
         {
             return Err(KvError::InvalidConfig(
-                "HOT v2 pipeline limits must be greater than zero",
+                "HOT v1 pipeline limits must be greater than zero",
             ));
         }
-        validate_v2_pipeline_limits(
+        validate_v1_pipeline_limits(
             self.tcp_max_frame_bytes,
             self.tcp_io_timeout_ms,
-            self.tcp_v2_pipeline_max_ops,
-            self.tcp_v2_pipeline_max_bytes,
-            self.tcp_v2_pipeline_max_micros,
+            self.tcp_v1_pipeline_max_ops,
+            self.tcp_v1_pipeline_max_bytes,
+            self.tcp_v1_pipeline_max_micros,
         )?;
         validate_tcp_busy_poll(self.tcp_busy_poll_micros)?;
         if self.tcp_max_frame_bytes == 0 || self.tcp_max_frame_bytes > MAX_PROTOCOL_FRAME_BYTES {
@@ -442,9 +450,9 @@ pub struct ServerConfig {
     pub tcp_idle_timeout_ms: u64,
     pub tcp_io_timeout_ms: u64,
     pub shutdown_grace_ms: u64,
-    pub tcp_v2_pipeline_max_ops: usize,
-    pub tcp_v2_pipeline_max_bytes: usize,
-    pub tcp_v2_pipeline_max_micros: u64,
+    pub tcp_v1_pipeline_max_ops: usize,
+    pub tcp_v1_pipeline_max_bytes: usize,
+    pub tcp_v1_pipeline_max_micros: u64,
     pub tcp_busy_poll_micros: u64,
     pub cache_max_entries: usize,
     pub cache_memory_limit_bytes: u64,
@@ -606,25 +614,25 @@ impl ServerConfig {
                 "ULTRA_KV_SHUTDOWN_GRACE_MS must be > 0",
             ));
         }
-        let tcp_v2_pipeline_max_ops = required_env_parse(
-            "ULTRA_KV_TCP_V2_PIPELINE_MAX_OPS",
-            "ULTRA_KV_TCP_V2_PIPELINE_MAX_OPS must be usize",
+        let tcp_v1_pipeline_max_ops = required_env_parse(
+            "ULTRA_KV_TCP_V1_PIPELINE_MAX_OPS",
+            "ULTRA_KV_TCP_V1_PIPELINE_MAX_OPS must be usize",
         )?;
-        let tcp_v2_pipeline_max_bytes = required_byte_usize("ULTRA_KV_TCP_V2_PIPELINE_MAX_BYTES")?;
-        let tcp_v2_pipeline_max_micros = required_env_parse(
-            "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS",
-            "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS must be u64",
+        let tcp_v1_pipeline_max_bytes = required_byte_usize("ULTRA_KV_TCP_V1_PIPELINE_MAX_BYTES")?;
+        let tcp_v1_pipeline_max_micros = required_env_parse(
+            "ULTRA_KV_TCP_V1_PIPELINE_MAX_MICROS",
+            "ULTRA_KV_TCP_V1_PIPELINE_MAX_MICROS must be u64",
         )?;
         let tcp_busy_poll_micros = required_env_parse(
             "ULTRA_KV_TCP_BUSY_POLL_MICROS",
             "ULTRA_KV_TCP_BUSY_POLL_MICROS must be u64",
         )?;
-        if tcp_v2_pipeline_max_ops == 0
-            || tcp_v2_pipeline_max_bytes == 0
-            || tcp_v2_pipeline_max_micros == 0
+        if tcp_v1_pipeline_max_ops == 0
+            || tcp_v1_pipeline_max_bytes == 0
+            || tcp_v1_pipeline_max_micros == 0
         {
             return Err(KvError::InvalidConfig(
-                "v2 pipeline limits must be greater than zero",
+                "v1 pipeline limits must be greater than zero",
             ));
         }
         validate_tcp_busy_poll(tcp_busy_poll_micros)?;
@@ -825,9 +833,9 @@ impl ServerConfig {
             tcp_idle_timeout_ms,
             tcp_io_timeout_ms,
             shutdown_grace_ms,
-            tcp_v2_pipeline_max_ops,
-            tcp_v2_pipeline_max_bytes,
-            tcp_v2_pipeline_max_micros,
+            tcp_v1_pipeline_max_ops,
+            tcp_v1_pipeline_max_bytes,
+            tcp_v1_pipeline_max_micros,
             tcp_busy_poll_micros,
             cache_max_entries,
             cache_memory_limit_bytes,
@@ -893,12 +901,12 @@ impl ServerConfig {
                 "tcp timeouts and shutdown grace must all be > 0",
             ));
         }
-        validate_v2_pipeline_limits(
+        validate_v1_pipeline_limits(
             self.tcp_max_frame_bytes,
             self.tcp_io_timeout_ms,
-            self.tcp_v2_pipeline_max_ops,
-            self.tcp_v2_pipeline_max_bytes,
-            self.tcp_v2_pipeline_max_micros,
+            self.tcp_v1_pipeline_max_ops,
+            self.tcp_v1_pipeline_max_bytes,
+            self.tcp_v1_pipeline_max_micros,
         )?;
         validate_tcp_busy_poll(self.tcp_busy_poll_micros)?;
         if self.cache_max_entries == 0
@@ -1004,28 +1012,28 @@ fn optional_bool(name: &'static str, default: bool) -> KvResult<bool> {
     }
 }
 
-fn validate_v2_pipeline_limits(
+fn validate_v1_pipeline_limits(
     max_frame_bytes: usize,
     io_timeout_ms: u64,
     max_ops: usize,
     max_bytes: usize,
     max_micros: u64,
 ) -> KvResult<()> {
-    if max_ops == 0 || max_ops > V2_MAX_PIPELINE_OPS {
+    if max_ops == 0 || max_ops > V1_MAX_PIPELINE_OPS {
         return Err(KvError::InvalidConfig(
-            "v2 pipeline operation limit is outside protocol bounds",
+            "v1 pipeline operation limit is outside protocol bounds",
         ));
     }
     if max_bytes < max_frame_bytes.saturating_add(size_of::<u32>())
-        || max_bytes > V2_MAX_PIPELINE_BYTES
+        || max_bytes > V1_MAX_PIPELINE_BYTES
     {
         return Err(KvError::InvalidConfig(
-            "v2 pipeline byte limit is outside protocol bounds",
+            "v1 pipeline byte limit is outside protocol bounds",
         ));
     }
     if max_micros == 0 || max_micros > io_timeout_ms.saturating_mul(1_000) {
         return Err(KvError::InvalidConfig(
-            "v2 pipeline time limit must fit inside the TCP I/O timeout",
+            "v1 pipeline time limit must fit inside the TCP I/O timeout",
         ));
     }
     Ok(())
@@ -1050,12 +1058,14 @@ fn validate_tcp_busy_poll(micros: u64) -> KvResult<()> {
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
 
+    use std::env;
+
     use super::{
         HotServerConfig, RuntimeEngine, RuntimeEventInterval, RuntimeGlobalQueueInterval,
         RuntimeWorkerAffinity, RuntimeWorkerThreads, TCP_BUSY_POLL_MAX_MICROS,
     };
     use crate::infrastructure::protocol::{
-        MAX_PROTOCOL_FRAME_BYTES, V2_MAX_PIPELINE_BYTES, V2_MAX_PIPELINE_OPS,
+        MAX_PROTOCOL_FRAME_BYTES, V1_MAX_PIPELINE_BYTES, V1_MAX_PIPELINE_OPS,
     };
 
     fn hot_config() -> HotServerConfig {
@@ -1071,9 +1081,9 @@ mod tests {
             tcp_idle_timeout_ms: 5_000,
             tcp_io_timeout_ms: 5_000,
             shutdown_grace_ms: 5_000,
-            tcp_v2_pipeline_max_ops: 64,
-            tcp_v2_pipeline_max_bytes: 16 * 1024 * 1024,
-            tcp_v2_pipeline_max_micros: 1_000,
+            tcp_v1_pipeline_max_ops: 64,
+            tcp_v1_pipeline_max_bytes: 16 * 1024 * 1024,
+            tcp_v1_pipeline_max_micros: 1_000,
             tcp_busy_poll_micros: 0,
             cache_max_entries: 1_024,
             cache_memory_limit_bytes: 1024 * 1024,
@@ -1117,6 +1127,31 @@ mod tests {
         assert!(RuntimeEngine::parse("hot_dashmap").is_err());
         assert!(RuntimeEngine::parse("").is_err());
         assert!(RuntimeEngine::parse("automatic").is_err());
+    }
+
+    #[test]
+    fn runtime_engine_defaults_to_hot_when_the_selector_is_absent() {
+        assert_eq!(
+            RuntimeEngine::from_env_value(Err(env::VarError::NotPresent))
+                .expect("missing selector must default to HOT"),
+            RuntimeEngine::Hot
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_engine_rejects_a_non_utf8_selector() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        assert!(matches!(
+            RuntimeEngine::from_env_value(Err(env::VarError::NotUnicode(OsString::from_vec(
+                vec![0xff]
+            )))),
+            Err(crate::shared::error::KvError::InvalidConfig(
+                "ULTRA_KV_ENGINE must be valid UTF-8"
+            ))
+        ));
     }
 
     #[test]
@@ -1256,19 +1291,19 @@ mod tests {
                 ..valid.clone()
             },
             HotServerConfig {
-                tcp_v2_pipeline_max_ops: V2_MAX_PIPELINE_OPS + 1,
+                tcp_v1_pipeline_max_ops: V1_MAX_PIPELINE_OPS + 1,
                 ..valid.clone()
             },
             HotServerConfig {
-                tcp_v2_pipeline_max_bytes: valid.tcp_max_frame_bytes,
+                tcp_v1_pipeline_max_bytes: valid.tcp_max_frame_bytes,
                 ..valid.clone()
             },
             HotServerConfig {
-                tcp_v2_pipeline_max_bytes: V2_MAX_PIPELINE_BYTES + 1,
+                tcp_v1_pipeline_max_bytes: V1_MAX_PIPELINE_BYTES + 1,
                 ..valid.clone()
             },
             HotServerConfig {
-                tcp_v2_pipeline_max_micros: valid.tcp_io_timeout_ms * 1_000 + 1,
+                tcp_v1_pipeline_max_micros: valid.tcp_io_timeout_ms * 1_000 + 1,
                 ..valid.clone()
             },
             HotServerConfig {

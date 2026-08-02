@@ -8,7 +8,7 @@ pending.
 | One owner thread/runtime/map per shard | `interfaces/tcp/shared_nothing_server.rs`, `infrastructure/memory/shared_nothing_engine.rs` | server startup/shutdown unit test; main binary E2E | process CPU, RSS, threads, FDs |
 | No per-request cross-thread messaging | generic local `LocalRamEngine`; `Rc<RefCell<E>>` stays on one `LocalSet` | architecture checks in `verify_shared_nothing_engine.sh` | context switches in benchmark reports |
 | Stable routing and exact capacity split | `shared/sharding.rs`, `sdk/sharded_client.rs` | unit/property-style routing tests; four-shard contract | bounded routing errors through RED |
-| HOT GET/SET/DEL/TTL/policy/stats | local engine and Native/Wincode dispatcher | common `ram_engine_contract` runs on DashMap and shared-nothing | request rate, errors, duration; local stats |
+| HOT GET/SET/DEL/TTL/policy/stats | local engine and Native v1/Wincode dispatcher | common `ram_engine_contract` runs on DashMap and shared-nothing | request rate, errors, duration; local stats |
 | Reject WARM/COLD/PERSISTENT and misrouting | SDK precheck plus server/engine validation | unit and TCP contract failures | error result without key/value labels |
 | Bounded frames, connections, entries, and timeouts | `SharedNothingServerConfig` and engine config | zero/boundary, capacity, bind, factory, and shutdown tests | connection accepted/rejected/active; timeout/I/O failures |
 | Opt-in observability | optional local counters and OTEL instruments | metrics-disabled engine test and OTEL instrument unit paths | Prometheus-compatible RED/USE names |

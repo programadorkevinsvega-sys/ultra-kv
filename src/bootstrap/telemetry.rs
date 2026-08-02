@@ -1282,6 +1282,7 @@ mod tests {
         validate_trace_flush_results, warm_health_value,
     };
     use crate::KvUseCase;
+    use crate::application::dashmap_engine::DashMapEngine;
     use crate::bootstrap::config::ServerConfig;
     use crate::bootstrap::wiring::build_app;
     use crate::domain::entities::storage::StorageClass;
@@ -1290,6 +1291,7 @@ mod tests {
     use crate::infrastructure::disk::BitcaskDiskRepository;
     use crate::infrastructure::memory::DashMapCacheRepository;
     use crate::interfaces::tcp::TcpKvServer;
+    use crate::shared::engine_target::EngineTarget;
 
     static TELEMETRY_RUNTIME_TEST_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -1342,9 +1344,9 @@ mod tests {
             tcp_idle_timeout_ms: 1_000,
             tcp_io_timeout_ms: 1_000,
             shutdown_grace_ms: 1_000,
-            tcp_v2_pipeline_max_ops: 64,
-            tcp_v2_pipeline_max_bytes: 16 * 1024 * 1024,
-            tcp_v2_pipeline_max_micros: 1_000,
+            tcp_v1_pipeline_max_ops: 64,
+            tcp_v1_pipeline_max_bytes: 16 * 1024 * 1024,
+            tcp_v1_pipeline_max_micros: 1_000,
             tcp_busy_poll_micros: 0,
             cache_max_entries: 32,
             cache_memory_limit_bytes: u64::MAX,
@@ -1661,7 +1663,12 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let config = server_config(temp.path().join("telemetry.log"));
         let app = build_app(&config)?;
-        let server = TcpKvServer::bind("127.0.0.1:0", app.use_case.clone()).await?;
+        let server = TcpKvServer::bind(
+            "127.0.0.1:0",
+            DashMapEngine::new(app.use_case.clone()),
+            EngineTarget::Hot,
+        )
+        .await?;
         let provider = SdkMeterProvider::builder().build();
         let instruments = RuntimeInstruments::new(&provider.meter("coverage"));
 
@@ -1677,7 +1684,12 @@ mod tests {
             no_warm_disk,
             Arc::new(DefaultStoragePolicy),
         )?);
-        let no_warm_server = TcpKvServer::bind("127.0.0.1:0", Arc::clone(&no_warm)).await?;
+        let no_warm_server = TcpKvServer::bind(
+            "127.0.0.1:0",
+            DashMapEngine::new(Arc::clone(&no_warm)),
+            EngineTarget::Hot,
+        )
+        .await?;
         instruments.record(&no_warm, &no_warm_server.telemetry(), Instant::now(), 0);
 
         drop(no_warm_server);
@@ -1837,7 +1849,12 @@ mod tests {
 
         let app_config = server_config(temp.path().join("runtime.log"));
         let app = build_app(&app_config)?;
-        let server = TcpKvServer::bind("127.0.0.1:0", app.use_case.clone()).await?;
+        let server = TcpKvServer::bind(
+            "127.0.0.1:0",
+            DashMapEngine::new(app.use_case.clone()),
+            EngineTarget::Hot,
+        )
+        .await?;
         runtime.start_runtime_metrics(app.use_case.clone(), server.telemetry());
         runtime.start_runtime_metrics(app.use_case.clone(), server.telemetry());
         tokio::time::sleep(Duration::from_millis(5)).await;

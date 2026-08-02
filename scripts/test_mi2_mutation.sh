@@ -26,7 +26,7 @@ cargo test --test mi2_hot_engine
 cargo test --lib infrastructure::memory::dashmap_hot_store::tests
 cargo test --lib infrastructure::memory::shared_nothing_engine::tests
 cargo test --lib interfaces::tcp::shared_nothing_server::tests
-cargo test --lib sdk::sharded_engine_client::tests
+cargo test --lib sdk::sharded_client::tests
 
 run_mutation() {
   local name="$1"
@@ -60,13 +60,13 @@ run_mutation shared-engine \
   --cargo-test-arg=infrastructure::memory::shared_nothing_engine::tests
 
 run_mutation sharded-client \
-  --file src/sdk/sharded_engine_client.rs \
+  --file src/sdk/sharded_client.rs \
   --cargo-test-arg=--test \
   --cargo-test-arg=mi2_hot_engine
 
 run_mutation targeted-server \
   --file src/interfaces/tcp/shared_nothing_server.rs \
-  --re 'SharedNothingProtocolMode|process_targeted_frame|execute_engine_request|engine_request_key|engine_operation_index|send_targeted_response|engine_error_response' \
+  --re 'process_targeted_frame|execute_engine_request|engine_request_key|engine_operation_index|send_targeted_response|engine_error_response' \
   --cargo-test-arg=--lib \
   --cargo-test-arg=interfaces::tcp::shared_nothing_server::tests
 

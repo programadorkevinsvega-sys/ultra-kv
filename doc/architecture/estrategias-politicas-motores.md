@@ -43,7 +43,7 @@ Cliente -> SDK -> target v2 -> motor propietario -> RAM o Bitcask privado
 | SHARED_NOTHING | `ULTRA_KV_SHARED_NOTHING_ENDPOINTS` | `127.0.0.1:6400` a `127.0.0.1:6403` |
 
 Con `ULTRA_KV_ENGINE=all` se abren simultáneamente los cinco motores y el
-gateway. El endpoint `6390` recibe el mismo protocolo v2 y dirige cada operación
+gateway. El endpoint `6390` recibe el mismo protocolo Native v1 y dirige cada operación
 según su `target`; no almacena datos ni sustituye al endpoint propietario.
 
 `ULTRA_KV_RUNTIME_WORKER_THREADS=auto` usa los núcleos físicos detectados y
@@ -80,14 +80,14 @@ paralelismo lógico disponible, con mínimo dos. Esto evita el multiplicador
 predeterminado de cuatro shards por CPU de DashMap y el redondeo de cada tabla
 interna a clases de asignación sobredimensionadas.
 
-El transporte v2 drena únicamente frames ya disponibles y acumula respuestas
+El transporte Native v1 drena únicamente frames ya disponibles y acumula respuestas
 en orden hasta el primer límite de operaciones, bytes, tiempo o `WouldBlock`.
-Entonces realiza un solo `flush`; v1 permanece sin cambios como compatibilidad.
+Entonces realiza un solo `flush`; no existe una ruta de compatibilidad paralela.
 HOT conserva DashMap compartido y no usa `LocalSet`: convertir sus conexiones
 en owner-thread duplicaría la topología que ya ofrece Shared-Nothing.
 
 SharedNothingEngine es un quinto motor, no un backend interno de HotEngine.
-Usa FNV-1a estable y `ShardedEngineKvClient` conserva conexiones con todos los
+Usa FNV-1a estable y `ShardedKvClient` conserva conexiones con todos los
 shards. El socket y el `HashMap` permanecen en el mismo owner thread, sin MPSC,
 oneshot ni locks entre shards por petición.
 
@@ -98,15 +98,15 @@ motores.
 
 ### Contrato común
 
-`KvEngine` define la semántica interna estática. El contrato público v2 usa
-`EngineRequest` y una cabecera `UKV2` con target y `request_id`; no expone
+`KvEngine` define la semántica interna estática. El contrato público Native v1 usa
+`EngineRequest` y una cabecera `UKV1` con target y `request_id`; no expone
 `StorageClass` ni `SET_POLICY`. Cada endpoint valida su target y el gateway lo
 enruta. `UltraKvClient` ofrece `hot`, `shared_nothing`, `warm`, `cold` y
 `persistent` mediante pools bounded independientes.
 
 No hay `Box<dyn Engine>`, futuros boxed, fallback, lookup cruzado ni selección
-de motor dentro de las implementaciones. Shared-Nothing puede activar v1 de
-forma explícita; los endpoints oficiales agregados usan v2.
+de motor dentro de las implementaciones. Todos los endpoints oficiales usan el
+único protocolo Native v1.
 
 ## Garantías por motor
 
@@ -227,7 +227,7 @@ Grafana y Pyroscope son herramientas operacionales; no son motores.
 Cuando la telemetría está desactivada por configuración, no se inicializan sus
 exportadores ni la instrumentación operacional opcional.
 Cuando está activada, `ultrakv_cache_memory_bytes{kind="used|limit"}` expone
-el consumo y presupuesto con cardinalidad fija en ambos motores RAM. El TCP v2
+el consumo y presupuesto con cardinalidad fija en ambos motores RAM. El TCP v1
 también publica lotes, operaciones por lote, bytes por lote y errores con
 cardinalidad fija; si métricas y OTEL están desactivados no crea esos estados ni
 exportadores.
@@ -258,7 +258,7 @@ de operación o una escritura ausente/corrupta invalida el caso.
 
 ## Estado de implementación y cierre
 
-Los cinco motores, protocolo v2, SDK agregado, gateway, pipeline, Bitcask,
+Los cinco motores, protocolo Native v1, SDK agregado, gateway, pipeline, Bitcask,
 POSIX y direct I/O están implementados. `ULTRA_KV_ENGINE=all` y el E2E focal
 demuestran uso simultáneo sin estado cruzado. El cierre indica que el alcance
 superó todos sus gates y conserva evidencia vigente; implementación no equivale
@@ -269,7 +269,7 @@ a recertificación.
   compactos y procesos/endpoints distintos.
 - WarmEngine, ColdEngine y PersistentEngine tienen estado, Bitcask, pipeline,
   directorio, endpoint y shutdown propios; falta su certificación profunda.
-- El protocolo v2 tiene cinco targets. El último artefacto MI.1 mutation reporta
+- El protocolo Native v1 tiene cinco targets. El último artefacto MI.1 mutation reporta
   cero sobrevivientes; faltan cobertura vigente, fuzz y overhead para cerrar.
 - `UltraKvClient` mantiene cinco pools bounded y el gateway otros cinco pools
   aislados. Saturación, reconexión, namespace y direct/unified tienen tests

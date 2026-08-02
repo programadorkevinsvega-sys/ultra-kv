@@ -32,7 +32,7 @@ non-zero value must exactly match `net.core.busy_poll`, which controls Tokio's
 kernel, or permissions cannot apply it; UltraKV never silently reports it as
 enabled.
 
-The targeted v2 path already appends all ready responses to one contiguous
+The native v1 path already appends all ready responses to one contiguous
 `BytesMut` and performs one asynchronous flush per batch. Replacing that write
 with `writev` would add iovec management without reducing the current number of
 flushes. Revisit vectored I/O only if profiling proves multiple discontiguous

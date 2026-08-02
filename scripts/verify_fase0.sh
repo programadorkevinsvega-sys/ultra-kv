@@ -38,7 +38,7 @@ for file in \
   tests/fase0_observability.rs \
   tests/fase0_property_integrity.rs \
   tests/fase0_replay_recovery.rs \
-  fuzz/fuzz_targets/protocol_decode.rs \
+  fuzz/fuzz_targets/protocol_v1_decode.rs \
   deny.toml \
   .github/workflows/quality.yml; do
   [[ -f "$file" ]] || { echo "Falta activo de testing: $file"; exit 1; }

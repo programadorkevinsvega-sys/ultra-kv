@@ -32,7 +32,7 @@ benchmark baseline. `ULTRA_KV_ENGINE` is still interpreted only in
 allowed in domain use cases, protocol DTOs, SDK command semantics, or benchmark
 scenarios.
 
-Shared components are the Native/Wincode contract, DTOs, errors, value model,
+Shared components are the Native v1/Wincode contract, DTOs, errors, value model,
 stable routing, configuration rules, telemetry names, benchmark framework, and
 HOT contract suite. Implementations remain independent:
 
@@ -51,7 +51,7 @@ composition-root branch, isolated implementation, the common applicable
 contract suite, observability, failure tests, and benchmark evidence.
 
 Clients selecting shared-nothing v2 use every configured endpoint through
-`ShardedEngineKvClient` with target SHARED_NOTHING. Unsupported operations fail
+`ShardedKvClient` with target SHARED_NOTHING. Unsupported operations fail
 before publication. No claim of
 performance preservation is valid until the post-change regression benchmark
 passes with throughput, p99/p99.9, CPU, RAM, errors, and scaling reported.

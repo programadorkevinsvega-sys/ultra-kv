@@ -75,23 +75,23 @@ flowchart LR
 ```
 
 La aplicación selecciona el destino de forma explícita en el protocolo nativo
-v2. En modo `direct`, cada pool del SDK abre conexiones al motor
+v1. En modo `direct`, cada pool del SDK abre conexiones al motor
 correspondiente. En modo `unified`, los cinco pools se conectan al gateway y
 éste reenvía cada solicitud a su pool de backend. El gateway es stateless: no
 almacena claves, no ejecuta políticas y no cambia la garantía del motor.
 
 ### Protocolo
 
-La interfaz oficial usa TCP con frames delimitados y un envelope v2 que incluye
+La interfaz oficial usa TCP con frames delimitados y un envelope v1 que incluye
 el destino y un identificador de solicitud. Las operaciones públicas actuales
 incluyen `PING`, `SET`, `GET`, `DEL`, `EXISTS`, estadísticas y estadísticas
 detalladas. El cliente de bajo nivel también permite pipelines acotados.
 
 UltraKV no es un servidor compatible con RESP ni un reemplazo binario de
 Redis. Los adaptadores RESP del benchmark existen únicamente para comparar
-UltraKV con Redis, Valkey, Dragonfly y KeyDB bajo cargas equivalentes. El
-protocolo v1 se conserva como compatibilidad explícita para Shared-Nothing; los
-endpoints agregados oficiales usan v2.
+UltraKV con Redis, Valkey, Dragonfly y KeyDB bajo cargas equivalentes. Native
+v1 es el único protocolo; no existe una ruta de compatibilidad anterior ni un
+selector de versión en producción o en benchmarks.
 
 ## Motores y garantías
 
@@ -168,10 +168,11 @@ almacenamiento. Las variables exportadas en el proceso prevalecen sobre `.env`;
 
 ### 2. Iniciar HOT
 
-HOT es el perfil local más simple porque no necesita almacenamiento:
+HOT es el perfil local más simple porque no necesita almacenamiento. También es
+el runtime predeterminado cuando `ULTRA_KV_ENGINE` no está definido:
 
 ```bash
-ULTRA_KV_ENGINE=hot cargo run --release
+cargo run --release
 ```
 
 Con la configuración de ejemplo escucha en `127.0.0.1:6380`. Detenga el proceso
@@ -264,7 +265,7 @@ No duplique sus valores como defaults ocultos en scripts o servicios.
 | Runtime | `ULTRA_KV_ENGINE`, `ULTRA_KV_RUNTIME_WORKER_THREADS`, `ULTRA_KV_RUNTIME_WORKER_AFFINITY`, `ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL`, `ULTRA_KV_RUNTIME_EVENT_INTERVAL` |
 | Endpoints | `ULTRA_KV_HOT_ENDPOINT`, `ULTRA_KV_SHARED_NOTHING_ENDPOINTS`, `ULTRA_KV_WARM_ENDPOINT`, `ULTRA_KV_COLD_ENDPOINT`, `ULTRA_KV_PERSISTENT_ENDPOINT`, `ULTRA_KV_UNIFIED_ENDPOINT` |
 | SDK y gateway | `ULTRA_KV_SDK_ROUTING_MODE`, `ULTRA_KV_SDK_POOL_SIZE_PER_TARGET`, `ULTRA_KV_GATEWAY_POOL_SIZE_PER_TARGET` y sus timeouts |
-| Límites TCP | `ULTRA_KV_TCP_MAX_CONNECTIONS`, `ULTRA_KV_TCP_MAX_FRAME_BYTES`, timeouts, límites de pipeline v2 y `ULTRA_KV_TCP_BUSY_POLL_MICROS` |
+| Límites TCP | `ULTRA_KV_TCP_MAX_CONNECTIONS`, `ULTRA_KV_TCP_MAX_FRAME_BYTES`, timeouts, límites de pipeline v1 y `ULTRA_KV_TCP_BUSY_POLL_MICROS` |
 | Memoria | `ULTRA_KV_MEMORY_LIMIT`, `ULTRA_KV_MEMORY_RESERVE`, `ULTRA_KV_CACHE_MAX_ENTRIES` |
 | WARM | capacidad de cola, workers, timeout de admisión, retries y límites de batching WAL |
 | Bitcask | tamaño de segmento, compactación, pools de lectura y política de sincronización |

@@ -18,7 +18,7 @@ use crate::benchmark_framework::scenarios::ScenarioProfile;
 use crate::domain::entities::storage::StorageClass;
 use crate::interfaces::dto::engine_messages::{EngineRequest, EngineResponse};
 use crate::interfaces::dto::messages::DetailedEngineStats;
-use crate::sdk::{EngineKvClient, KvClient, ShardedEngineKvClient, ShardedKvClient};
+use crate::sdk::{KvClient, ShardedKvClient};
 use crate::shared::engine_target::EngineTarget;
 
 #[derive(Debug, Clone, Copy)]
@@ -82,14 +82,8 @@ pub struct StartedEngine {
 
 #[derive(Debug)]
 enum BackendKind {
-    UltraKv {
-        class: StorageClass,
-    },
     UltraKvTargeted {
         target: EngineTarget,
-    },
-    UltraKvSharedNothing {
-        endpoints: Vec<String>,
     },
     UltraKvSharedNothingTargeted {
         endpoints: Vec<String>,
@@ -148,18 +142,8 @@ impl StartedEngine {
 
     pub async fn connect(&self) -> Result<Box<dyn EngineConnection>> {
         match &self.backend {
-            BackendKind::UltraKv { class } => {
-                let mut client = KvClient::connect(&self.endpoint)
-                    .await
-                    .with_context(|| format!("connect ultrakv client {}", self.endpoint))?;
-                client.ping().await.context("ultrakv ping failed")?;
-                Ok(Box::new(UltraKvConnection {
-                    client,
-                    class: *class,
-                }))
-            }
             BackendKind::UltraKvTargeted { target } => {
-                let mut client = EngineKvClient::connect(&self.endpoint, *target)
+                let mut client = KvClient::connect(&self.endpoint, *target)
                     .await
                     .with_context(|| {
                         format!("connect targeted ultrakv client {}", self.endpoint)
@@ -174,15 +158,8 @@ impl StartedEngine {
                     protocol_responses: Vec::new(),
                 }))
             }
-            BackendKind::UltraKvSharedNothing { endpoints } => {
-                let mut client = ShardedKvClient::connect(endpoints)
-                    .await
-                    .context("connect shared-nothing shards")?;
-                client.ping().await.context("shared-nothing ping failed")?;
-                Ok(Box::new(SharedNothingConnection { client }))
-            }
             BackendKind::UltraKvSharedNothingTargeted { endpoints, target } => {
-                let mut client = ShardedEngineKvClient::connect(endpoints, *target)
+                let mut client = ShardedKvClient::connect(endpoints, *target)
                     .await
                     .context("connect targeted shared-nothing shards")?;
                 client
@@ -217,56 +194,8 @@ impl StartedEngine {
         faults: &impl EngineFaults,
     ) -> Result<EngineCounters> {
         match &self.backend {
-            BackendKind::UltraKv { .. } => {
-                let connect_result = KvClient::connect(&self.endpoint).await.map_err(Into::into);
-                let mut client = faults.resolve(EngineStage::CounterConnect, connect_result)?;
-                let stats = client.detailed_stats().await?;
-                Ok(EngineCounters {
-                    cache_hits: stats.hits,
-                    cache_misses: stats.misses,
-                    evictions: stats.evictions,
-                    promotions: stats.promotions,
-                    eviction_failures: stats.eviction_failures,
-                    promotion_failures: stats.promotion_failures,
-                    ttl_sweep_removals: stats.ttl_sweep_removals,
-                    disk_reads: stats.disk_reads,
-                    disk_writes: stats.disk_writes,
-                    bytes_read: stats.bytes_read,
-                    bytes_written: stats.bytes_written,
-                    disk_queue_depth_max: stats.disk_queue_depth_max,
-                    wal_flush_count: stats.wal_flush_count,
-                    wal_flush_time_total_us: stats.wal_flush_time_total_us,
-                    wal_flush_time_max_us: stats.wal_flush_time_max_us,
-                    wal_pending_writes: stats.wal_pending_writes,
-                    durable_write_count: stats.durable_write_count,
-                    wal_sync_failure_count: stats.wal_sync_failure_count,
-                    recovery_truncation_count: stats.recovery_truncation_count,
-                    compaction_count: stats.compaction_count,
-                    compaction_failure_count: stats.compaction_failure_count,
-                    segment_count: stats.segment_count,
-                    segment_total_bytes: stats.segment_total_bytes,
-                    promotion_latency_count: stats.promotion_latency_count,
-                    promotion_latency_total_us: stats.promotion_latency_total_us,
-                    promotion_latency_max_us: stats.promotion_latency_max_us,
-                    eviction_latency_count: stats.eviction_latency_count,
-                    eviction_latency_total_us: stats.eviction_latency_total_us,
-                    eviction_latency_max_us: stats.eviction_latency_max_us,
-                    cache_items: stats.cache_items,
-                    disk_items: stats.disk_items,
-                    items: stats.items,
-                })
-            }
             BackendKind::UltraKvTargeted { target } => {
-                let connect_result = EngineKvClient::connect(&self.endpoint, *target)
-                    .await
-                    .map_err(Into::into);
-                let mut client = faults.resolve(EngineStage::CounterConnect, connect_result)?;
-                let mut aggregate = EngineCounters::default();
-                accumulate_detailed_stats(&mut aggregate, client.detailed_stats().await?);
-                Ok(aggregate)
-            }
-            BackendKind::UltraKvSharedNothing { endpoints } => {
-                let connect_result = ShardedKvClient::connect(endpoints)
+                let connect_result = KvClient::connect(&self.endpoint, *target)
                     .await
                     .map_err(Into::into);
                 let mut client = faults.resolve(EngineStage::CounterConnect, connect_result)?;
@@ -275,7 +204,7 @@ impl StartedEngine {
                 Ok(aggregate)
             }
             BackendKind::UltraKvSharedNothingTargeted { endpoints, target } => {
-                let connect_result = ShardedEngineKvClient::connect(endpoints, *target)
+                let connect_result = ShardedKvClient::connect(endpoints, *target)
                     .await
                     .map_err(Into::into);
                 let mut client = faults.resolve(EngineStage::CounterConnect, connect_result)?;
@@ -310,9 +239,7 @@ impl StartedEngine {
 
     pub async fn reset_state(&self) -> Result<()> {
         match &self.backend {
-            BackendKind::UltraKv { .. }
-            | BackendKind::UltraKvTargeted { .. }
-            | BackendKind::UltraKvSharedNothing { .. }
+            BackendKind::UltraKvTargeted { .. }
             | BackendKind::UltraKvSharedNothingTargeted { .. } => Ok(()),
             BackendKind::RedisLike => {
                 let redis_url = format!("redis://{}/", self.endpoint);
@@ -479,11 +406,7 @@ pub async fn start_engine_with_external_data_dir(
     match kind {
         EngineKind::UltraKvRam => {
             let cache_max_entries = benchmark_ram_capacity(scenario, dataset_size)?;
-            if targeted_hot_benchmark_enabled()? {
-                start_targeted_hot(kind, &engine_dir, cache_max_entries).await
-            } else {
-                start_ultrakv(kind, &engine_dir, StorageClass::Hot, cache_max_entries).await
-            }
+            start_targeted_hot(kind, &engine_dir, cache_max_entries).await
         }
         EngineKind::UltraKvRamSharedNothing => {
             let cache_max_entries = benchmark_ram_capacity(scenario, dataset_size)?;
@@ -600,9 +523,9 @@ async fn start_targeted_hot(
 
     Ok(StartedEngine {
         kind,
-        name: String::from("UltraKV (HOT DashMap, targeted v2)"),
+        name: String::from("UltraKV (HOT DashMap, native v1)"),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        protocol: String::from("UltraKV Native v2/Wincode"),
+        protocol: String::from("UltraKV Native v1/Wincode"),
         endpoint,
         data_dir: engine_dir.to_path_buf(),
         disk_device: String::new(),
@@ -633,14 +556,31 @@ async fn start_ultrakv_with_runtime_and_faults(
     let mut cmd = Command::new(current_bin);
     let environment_result = apply_repository_environment(&mut cmd);
     faults.resolve(EngineStage::ApplyEnvironment, environment_result)?;
+    let (target, runtime_name, endpoint_key, data_dir_key) = match class {
+        StorageClass::Hot => (EngineTarget::Hot, "hot", "ULTRA_KV_HOT_ENDPOINT", None),
+        StorageClass::Warm => (
+            EngineTarget::Warm,
+            "warm",
+            "ULTRA_KV_WARM_ENDPOINT",
+            Some("ULTRA_KV_WARM_DATA_DIR"),
+        ),
+        StorageClass::Cold => (
+            EngineTarget::Cold,
+            "cold",
+            "ULTRA_KV_COLD_ENDPOINT",
+            Some("ULTRA_KV_COLD_DATA_DIR"),
+        ),
+        StorageClass::Persistent => (
+            EngineTarget::Persistent,
+            "persistent",
+            "ULTRA_KV_PERSISTENT_ENDPOINT",
+            Some("ULTRA_KV_PERSISTENT_DATA_DIR"),
+        ),
+    };
     cmd.current_dir(engine_dir)
         .kill_on_drop(true)
-        .arg(if runtime.is_some() {
-            "benchmark-bitcask-server"
-        } else {
-            "benchmark-legacy-server"
-        })
         .env("ULTRA_KV_BIND_ADDR", bind_addr.as_str())
+        .env(endpoint_key, bind_addr.as_str())
         .env("ULTRA_KV_DATA_DIR", data_dir.to_string_lossy().to_string())
         .env("ULTRA_KV_DATA_FILE", "bench.data")
         .env("ULTRA_KV_CACHE_MAX_ENTRIES", cache_max_entries.to_string())
@@ -655,12 +595,18 @@ async fn start_ultrakv_with_runtime_and_faults(
         .stderr(Stdio::null());
     if let Some((engine, durability)) = runtime {
         debug_assert_eq!(engine, "bitcask");
+        cmd.arg("benchmark-bitcask-server");
         cmd.env("ULTRA_KV_BITCASK_ENGINE_DURABILITY", durability);
+    } else {
+        cmd.env("ULTRA_KV_ENGINE", runtime_name);
+        if let Some(data_dir_key) = data_dir_key {
+            cmd.env(data_dir_key, data_dir.to_string_lossy().to_string());
+        }
     }
 
     let spawn_result = cmd.spawn().context("spawn ultrakv process failed");
     let child = faults.resolve(EngineStage::Spawn, spawn_result)?;
-    let ready_result = wait_ultrakv_ready(bind_addr.as_str()).await;
+    let ready_result = wait_targeted_ultrakv_ready(bind_addr.as_str(), target).await;
     faults.resolve(EngineStage::Ready, ready_result)?;
     let disk_result = detect_disk_device_with_faults(engine_dir, faults);
     let disk_device = disk_result?;
@@ -669,13 +615,13 @@ async fn start_ultrakv_with_runtime_and_faults(
         kind,
         name: kind.display().to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        protocol: String::from("UltraKV Native/Wincode"),
+        protocol: String::from("UltraKV Native v1/Wincode"),
         endpoint: bind_addr.clone(),
         data_dir,
         disk_device,
         child: Some(child),
         monitored_pid: None,
-        backend: BackendKind::UltraKv { class },
+        backend: BackendKind::UltraKvTargeted { target },
     })
 }
 
@@ -707,7 +653,6 @@ async fn start_shared_nothing(
     engine_dir: &Path,
     cache_max_entries: usize,
 ) -> Result<StartedEngine> {
-    let targeted = targeted_hot_benchmark_enabled()?;
     let shard_count = shared_nothing_shard_count()?;
     let cache_max_entries = cache_max_entries.max(shard_count);
     let endpoints = reserve_local_addrs(shard_count)?;
@@ -724,10 +669,6 @@ async fn start_shared_nothing(
         .kill_on_drop(true)
         .env("ULTRA_KV_SHARED_NOTHING_ENDPOINTS", endpoints.join(","))
         .env("ULTRA_KV_CACHE_MAX_ENTRIES", cache_max_entries.to_string())
-        .env(
-            "ULTRA_KV_SHARED_NOTHING_PROTOCOL",
-            if targeted { "v2" } else { "v1" },
-        )
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
@@ -735,57 +676,24 @@ async fn start_shared_nothing(
         .spawn()
         .context("spawn shared-nothing ultrakv process failed")?;
     for endpoint in &endpoints {
-        if targeted {
-            wait_targeted_ultrakv_ready(endpoint, EngineTarget::SharedNothing).await?;
-        } else {
-            wait_ultrakv_ready(endpoint).await?;
-        }
+        wait_targeted_ultrakv_ready(endpoint, EngineTarget::SharedNothing).await?;
     }
-    let disk_device = if targeted {
-        String::new()
-    } else {
-        detect_disk_device_with_faults(engine_dir, &NoEngineFaults)?
-    };
 
     Ok(StartedEngine {
         kind,
-        name: if targeted {
-            String::from("UltraKV (HOT Shared-Nothing, targeted v2)")
-        } else {
-            kind.display().to_string()
-        },
+        name: String::from("UltraKV (HOT Shared-Nothing, native v1)"),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        protocol: if targeted {
-            String::from("UltraKV Native v2/Wincode")
-        } else {
-            String::from("UltraKV Native/Wincode")
-        },
+        protocol: String::from("UltraKV Native v1/Wincode"),
         endpoint: endpoints[0].clone(),
         data_dir,
-        disk_device,
+        disk_device: String::new(),
         child: Some(child),
         monitored_pid: None,
-        backend: if targeted {
-            BackendKind::UltraKvSharedNothingTargeted {
-                endpoints,
-                target: EngineTarget::SharedNothing,
-            }
-        } else {
-            BackendKind::UltraKvSharedNothing { endpoints }
+        backend: BackendKind::UltraKvSharedNothingTargeted {
+            endpoints,
+            target: EngineTarget::SharedNothing,
         },
     })
-}
-
-fn targeted_hot_benchmark_enabled() -> Result<bool> {
-    match std::env::var("ULTRA_KV_BENCH_TARGETED_HOT") {
-        Ok(value) => value
-            .parse::<bool>()
-            .context("ULTRA_KV_BENCH_TARGETED_HOT must be true or false"),
-        Err(std::env::VarError::NotPresent) => Ok(false),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            bail!("ULTRA_KV_BENCH_TARGETED_HOT must be valid UTF-8")
-        }
-    }
 }
 
 fn shared_nothing_shard_count() -> Result<usize> {
@@ -1239,14 +1147,19 @@ fn split_host_port(bind_addr: &str) -> Result<(&str, u16)> {
     Ok((host, port))
 }
 
-async fn wait_ultrakv_ready(endpoint: &str) -> Result<()> {
-    wait_ultrakv_ready_with(endpoint, 100, Duration::from_millis(50)).await
+async fn wait_targeted_ultrakv_ready(endpoint: &str, target: EngineTarget) -> Result<()> {
+    wait_targeted_ultrakv_ready_with(endpoint, target, 100, Duration::from_millis(50)).await
 }
 
-async fn wait_targeted_ultrakv_ready(endpoint: &str, target: EngineTarget) -> Result<()> {
+async fn wait_targeted_ultrakv_ready_with(
+    endpoint: &str,
+    target: EngineTarget,
+    attempts: usize,
+    retry_delay: Duration,
+) -> Result<()> {
     let mut last_error = String::new();
-    for _ in 0..100 {
-        match EngineKvClient::connect(endpoint, target).await {
+    for _ in 0..attempts {
+        match KvClient::connect(endpoint, target).await {
             Ok(mut client) => {
                 if client.ping().await.is_ok() {
                     return Ok(());
@@ -1254,31 +1167,9 @@ async fn wait_targeted_ultrakv_ready(endpoint: &str, target: EngineTarget) -> Re
             }
             Err(error) => last_error = error.to_string(),
         }
-        sleep(Duration::from_millis(50)).await;
-    }
-    bail!("targeted ultrakv did not become ready: {endpoint}; last_error={last_error}");
-}
-
-async fn wait_ultrakv_ready_with(
-    endpoint: &str,
-    attempts: usize,
-    retry_delay: Duration,
-) -> Result<()> {
-    let mut last_error = String::new();
-    for _ in 0..attempts {
-        match KvClient::connect(endpoint).await {
-            Ok(mut client) => {
-                if client.ping().await.is_ok() {
-                    return Ok(());
-                }
-            }
-            Err(err) => {
-                last_error = err.to_string();
-            }
-        }
         sleep(retry_delay).await;
     }
-    bail!("ultrakv did not become ready: {endpoint}; last_error={last_error}");
+    bail!("targeted ultrakv did not become ready: {endpoint}; last_error={last_error}");
 }
 
 async fn wait_redis_ready(endpoint: &str) -> Result<()> {
@@ -1354,48 +1245,8 @@ fn run_disk_command(program: &str, path: &Path) -> Result<std::process::Output> 
         .with_context(|| format!("df failed for {}", path.display()))
 }
 
-struct UltraKvConnection {
-    client: KvClient,
-    class: StorageClass,
-}
-
-#[async_trait]
-impl EngineConnection for UltraKvConnection {
-    async fn set(&mut self, key: &[u8], value: &[u8], ttl_ms: Option<u64>) -> Result<()> {
-        self.client
-            .set(
-                Bytes::copy_from_slice(key),
-                Bytes::copy_from_slice(value),
-                ttl_ms,
-                self.class,
-            )
-            .await
-            .context("ultrakv set failed")
-    }
-
-    async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        let value = self
-            .client
-            .get(Bytes::copy_from_slice(key))
-            .await
-            .context("ultrakv get failed")?;
-        Ok(value.map(|bytes| bytes.to_vec()))
-    }
-
-    async fn del(&mut self, key: &[u8]) -> Result<bool> {
-        self.client
-            .del(Bytes::copy_from_slice(key))
-            .await
-            .context("ultrakv del failed")
-    }
-}
-
-struct SharedNothingConnection {
-    client: ShardedKvClient,
-}
-
 struct TargetedUltraKvConnection {
-    client: EngineKvClient,
+    client: KvClient,
     requests: Vec<EngineRequest>,
     protocol_responses: Vec<EngineResponse>,
 }
@@ -1458,10 +1309,10 @@ impl EngineConnection for TargetedUltraKvConnection {
         self.client
             .execute_pipeline(&self.requests, &mut self.protocol_responses)
             .await
-            .context("targeted HOT v2 pipeline failed")?;
+            .context("native HOT v1 pipeline failed")?;
         if self.protocol_responses.len() != operations.len() {
             bail!(
-                "targeted HOT v2 pipeline returned {} responses for {} operations",
+                "native HOT v1 pipeline returned {} responses for {} operations",
                 self.protocol_responses.len(),
                 operations.len()
             );
@@ -1497,39 +1348,8 @@ fn map_targeted_pipeline_response(
     }
 }
 
-#[async_trait]
-impl EngineConnection for SharedNothingConnection {
-    async fn set(&mut self, key: &[u8], value: &[u8], ttl_ms: Option<u64>) -> Result<()> {
-        self.client
-            .set(
-                Bytes::copy_from_slice(key),
-                Bytes::copy_from_slice(value),
-                ttl_ms,
-                StorageClass::Hot,
-            )
-            .await
-            .context("shared-nothing ultrakv set failed")
-    }
-
-    async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        let value = self
-            .client
-            .get(Bytes::copy_from_slice(key))
-            .await
-            .context("shared-nothing ultrakv get failed")?;
-        Ok(value.map(|bytes| bytes.to_vec()))
-    }
-
-    async fn del(&mut self, key: &[u8]) -> Result<bool> {
-        self.client
-            .del(Bytes::copy_from_slice(key))
-            .await
-            .context("shared-nothing ultrakv del failed")
-    }
-}
-
 struct TargetedSharedNothingConnection {
-    client: ShardedEngineKvClient,
+    client: ShardedKvClient,
 }
 
 #[async_trait]
@@ -1699,14 +1519,16 @@ mod tests {
         resolve_ultrakv_binary_with_faults, run_disk_command, spawn_redis_process, split_host_port,
         start_engine, start_external_redis_like_with_faults, start_redis_like_with_faults,
         start_ultrakv_with_faults, validate_redis_aof_values, wait_redis_ready_with,
-        wait_ultrakv_ready_with,
+        wait_targeted_ultrakv_ready_with,
     };
+    use crate::application::dashmap_engine::DashMapEngine;
     use crate::benchmark_framework::model::{EngineKind, ScenarioKind};
     use crate::bootstrap::config::ServerConfig;
     use crate::bootstrap::wiring::{AppWiring, build_app};
     use crate::domain::entities::storage::StorageClass;
     use crate::interfaces::dto::messages::DetailedEngineStats;
     use crate::interfaces::tcp::TcpKvServer;
+    use crate::shared::engine_target::EngineTarget;
 
     struct FakeRespServer {
         addr: String,
@@ -2083,9 +1905,9 @@ while True:
                 tcp_idle_timeout_ms: 5_000,
                 tcp_io_timeout_ms: 5_000,
                 shutdown_grace_ms: 5_000,
-                tcp_v2_pipeline_max_ops: 64,
-                tcp_v2_pipeline_max_bytes: 16 * 1024 * 1024,
-                tcp_v2_pipeline_max_micros: 1_000,
+                tcp_v1_pipeline_max_ops: 64,
+                tcp_v1_pipeline_max_bytes: 16 * 1024 * 1024,
+                tcp_v1_pipeline_max_micros: 1_000,
                 tcp_busy_poll_micros: 0,
                 cache_max_entries: 32,
                 cache_memory_limit_bytes: u64::MAX,
@@ -2108,7 +1930,12 @@ while True:
                 rust_log: "error".to_string(),
             };
             let app = build_app(&config)?;
-            let server = TcpKvServer::bind(&config.bind_addr, app.use_case.clone()).await?;
+            let server = TcpKvServer::bind(
+                &config.bind_addr,
+                DashMapEngine::new(app.use_case.clone()),
+                EngineTarget::Hot,
+            )
+            .await?;
             let addr = server.local_addr()?.to_string();
             let task = tokio::spawn(async move { server.run().await });
             Ok(Self {
@@ -2420,14 +2247,14 @@ keyspace_hits:not-a-number
             kind: EngineKind::UltraKvRam,
             name: "fault fixture".into(),
             version: "test".into(),
-            protocol: "UltraKV Native/Wincode".into(),
+            protocol: "UltraKV Native v1/Wincode".into(),
             endpoint: server.addr.clone(),
             data_dir: temp.path().to_path_buf(),
             disk_device: String::new(),
             child: None,
             monitored_pid: None,
-            backend: BackendKind::UltraKv {
-                class: StorageClass::Hot,
+            backend: BackendKind::UltraKvTargeted {
+                target: EngineTarget::Hot,
             },
         };
         assert!(
@@ -2480,8 +2307,8 @@ keyspace_hits:not-a-number
             disk_device: String::new(),
             child: None,
             monitored_pid: None,
-            backend: BackendKind::UltraKv {
-                class: StorageClass::Hot,
+            backend: BackendKind::UltraKvTargeted {
+                target: EngineTarget::Hot,
             },
         };
         assert!(
@@ -2491,7 +2318,7 @@ keyspace_hits:not-a-number
                 .err()
                 .expect("invalid UltraKV endpoint")
                 .to_string()
-                .contains("connect ultrakv client")
+                .contains("connect targeted ultrakv client")
         );
 
         let invalid_redis = StartedEngine {
@@ -2569,8 +2396,8 @@ keyspace_hits:not-a-number
         });
         let ping_failure = StartedEngine {
             endpoint,
-            backend: BackendKind::UltraKv {
-                class: StorageClass::Hot,
+            backend: BackendKind::UltraKvTargeted {
+                target: EngineTarget::Hot,
             },
             ..unavailable_redis
         };
@@ -2592,8 +2419,8 @@ keyspace_hits:not-a-number
         });
         let counter_failure = StartedEngine {
             endpoint,
-            backend: BackendKind::UltraKv {
-                class: StorageClass::Hot,
+            backend: BackendKind::UltraKvTargeted {
+                target: EngineTarget::Hot,
             },
             ..ping_failure
         };
@@ -2631,11 +2458,16 @@ keyspace_hits:not-a-number
         );
 
         assert!(
-            wait_ultrakv_ready_with("127.0.0.1:1", 1, std::time::Duration::ZERO)
-                .await
-                .expect_err("unavailable UltraKV")
-                .to_string()
-                .contains("did not become ready")
+            wait_targeted_ultrakv_ready_with(
+                "127.0.0.1:1",
+                EngineTarget::Hot,
+                1,
+                std::time::Duration::ZERO,
+            )
+            .await
+            .expect_err("unavailable UltraKV")
+            .to_string()
+            .contains("did not become ready")
         );
         assert!(
             wait_redis_ready_with("127.0.0.1:1", 1, std::time::Duration::ZERO)
@@ -2658,11 +2490,16 @@ keyspace_hits:not-a-number
             let _ = listener.accept().await;
         });
         assert!(
-            wait_ultrakv_ready_with(&endpoint, 1, std::time::Duration::ZERO)
-                .await
-                .expect_err("accepted connection with failed PING")
-                .to_string()
-                .contains("did not become ready")
+            wait_targeted_ultrakv_ready_with(
+                &endpoint,
+                EngineTarget::Hot,
+                1,
+                std::time::Duration::ZERO,
+            )
+            .await
+            .expect_err("accepted connection with failed PING")
+            .to_string()
+            .contains("did not become ready")
         );
         close_after_accept.await?;
 
@@ -2746,14 +2583,14 @@ keyspace_hits:not-a-number
             kind: EngineKind::UltraKvRam,
             name: EngineKind::UltraKvRam.display().to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            protocol: "UltraKV Native/Wincode".to_string(),
+            protocol: "UltraKV Native v1/Wincode".to_string(),
             endpoint: server.addr.clone(),
             data_dir: server._dir.path().to_path_buf(),
             disk_device: String::new(),
             child: None,
             monitored_pid: Some(std::process::id()),
-            backend: BackendKind::UltraKv {
-                class: StorageClass::Hot,
+            backend: BackendKind::UltraKvTargeted {
+                target: EngineTarget::Hot,
             },
         };
 
@@ -2791,8 +2628,8 @@ keyspace_hits:not-a-number
             disk_device: String::new(),
             child: Some(child),
             monitored_pid: Some(std::process::id()),
-            backend: BackendKind::UltraKv {
-                class: StorageClass::Hot,
+            backend: BackendKind::UltraKvTargeted {
+                target: EngineTarget::Hot,
             },
         };
 
@@ -2851,18 +2688,17 @@ keyspace_hits:not-a-number
         fs::create_dir_all(ultrakv_data.parent().expect("UltraKV engine directory"))
             .expect("create UltraKV engine directory");
         fs::write(&ultrakv_data, b"occupied").expect("occupied UltraKV data path");
-        assert!(
-            start_engine(
-                EngineKind::UltraKvRam,
-                temp.path(),
-                None,
-                None,
-                ScenarioKind::Get,
-                1,
-            )
-            .await
-            .is_err()
-        );
+        let hot = start_engine(
+            EngineKind::UltraKvRam,
+            temp.path(),
+            None,
+            None,
+            ScenarioKind::Get,
+            1,
+        )
+        .await
+        .expect("RAM-only HOT must not use the occupied data path");
+        hot.stop().await.expect("stop HOT fixture");
 
         let redis_data = temp.path().join("redis_memory").join("data");
         fs::create_dir_all(redis_data.parent().expect("Redis engine directory"))
@@ -2997,7 +2833,7 @@ keyspace_hits:not-a-number
                 .with_context(|| format!("start local engine {}", kind.id()))?;
             assert_eq!(engine.kind, kind);
             assert!(engine.pid().is_some());
-            assert_eq!(engine.protocol, "UltraKV Native/Wincode");
+            assert_eq!(engine.protocol, "UltraKV Native v1/Wincode");
             let mut connection = engine.connect().await?;
             connection.set(b"owned", b"value", None).await?;
             assert_eq!(connection.get(b"owned").await?, Some(b"value".to_vec()));

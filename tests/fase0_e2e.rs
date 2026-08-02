@@ -4,11 +4,10 @@ use tempfile::TempDir;
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use ultra_kv::EngineTarget;
+use ultra_kv::application::dashmap_engine::DashMapEngine;
 use ultra_kv::bootstrap::config::ServerConfig;
 use ultra_kv::bootstrap::wiring::{AppWiring, build_app};
-use ultra_kv::domain::entities::storage::StorageClass;
-use ultra_kv::infrastructure::protocol::{decode, encode};
-use ultra_kv::interfaces::dto::messages::Response;
 use ultra_kv::interfaces::tcp::TcpKvServer;
 use ultra_kv::sdk::client::KvClient;
 
@@ -35,9 +34,9 @@ impl RunningServer {
             tcp_idle_timeout_ms: 5_000,
             tcp_io_timeout_ms: 5_000,
             shutdown_grace_ms: 5_000,
-            tcp_v2_pipeline_max_ops: 64,
-            tcp_v2_pipeline_max_bytes: 16 * 1024 * 1024,
-            tcp_v2_pipeline_max_micros: 1_000,
+            tcp_v1_pipeline_max_ops: 64,
+            tcp_v1_pipeline_max_bytes: 16 * 1024 * 1024,
+            tcp_v1_pipeline_max_micros: 1_000,
             tcp_busy_poll_micros: 0,
             cache_max_entries: 32,
             cache_memory_limit_bytes: u64::MAX,
@@ -60,7 +59,12 @@ impl RunningServer {
             rust_log: "info".to_string(),
         };
         let app = build_app(&cfg)?;
-        let server = TcpKvServer::bind(&cfg.bind_addr, app.use_case.clone()).await?;
+        let server = TcpKvServer::bind(
+            &cfg.bind_addr,
+            DashMapEngine::new(app.use_case.clone()),
+            EngineTarget::Hot,
+        )
+        .await?;
         let addr = server.local_addr()?.to_string();
         let server_task = tokio::spawn(async move { server.run().await });
 
@@ -85,7 +89,7 @@ impl Drop for RunningServer {
 async fn smoke_ping_and_complete_kv_workflow_over_real_transport()
 -> Result<(), Box<dyn std::error::Error>> {
     let server = RunningServer::start().await?;
-    let mut client = KvClient::connect(&server.addr).await?;
+    let mut client = KvClient::connect(&server.addr, EngineTarget::Hot).await?;
 
     client.ping().await?;
     client
@@ -93,7 +97,6 @@ async fn smoke_ping_and_complete_kv_workflow_over_real_transport()
             Bytes::from_static(b"workflow"),
             Bytes::from_static(b"value-v1"),
             None,
-            StorageClass::Cold,
         )
         .await?;
     assert_eq!(
@@ -102,14 +105,10 @@ async fn smoke_ping_and_complete_kv_workflow_over_real_transport()
     );
 
     client
-        .set_policy(Bytes::from_static(b"workflow"), StorageClass::Persistent)
-        .await?;
-    client
         .set(
             Bytes::from_static(b"workflow"),
             Bytes::from_static(b"value-v2"),
             None,
-            StorageClass::Persistent,
         )
         .await?;
     assert_eq!(
@@ -119,12 +118,8 @@ async fn smoke_ping_and_complete_kv_workflow_over_real_transport()
 
     let stats = client.stats().await?;
     assert!(stats.hits >= 2);
-    assert!(stats.disk_writes >= 2);
     let detailed = client.detailed_stats().await?;
     assert_eq!(detailed.hits, stats.hits);
-    assert_eq!(detailed.disk_writes, stats.disk_writes);
-    assert!(detailed.bytes_written > 0);
-    assert!(detailed.segment_count > 0);
     assert_eq!(detailed.items, stats.items);
     assert!(client.del(Bytes::from_static(b"workflow")).await?);
     assert!(!client.del(Bytes::from_static(b"workflow")).await?);
@@ -133,22 +128,17 @@ async fn smoke_ping_and_complete_kv_workflow_over_real_transport()
 }
 
 #[tokio::test]
-async fn malformed_request_returns_error_and_connection_remains_usable()
+async fn malformed_request_closes_only_the_offending_connection()
 -> Result<(), Box<dyn std::error::Error>> {
     let server = RunningServer::start().await?;
     let stream = TcpStream::connect(&server.addr).await?;
     let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
 
     framed.send(Bytes::from_static(b"not-bincode")).await?;
-    let malformed_response = framed.next().await.ok_or("server closed")??;
-    assert!(matches!(
-        decode::<Response>(&malformed_response)?,
-        Response::Error { .. }
-    ));
+    assert!(framed.next().await.is_none());
 
-    framed.send(encode(&ultra_kv::Request::Ping)?).await?;
-    let ping_response = framed.next().await.ok_or("server closed")??;
-    assert_eq!(decode::<Response>(&ping_response)?, Response::Pong);
+    let mut client = KvClient::connect(&server.addr, EngineTarget::Hot).await?;
+    client.ping().await?;
     Ok(())
 }
 
@@ -159,7 +149,7 @@ async fn abrupt_disconnect_does_not_prevent_new_clients() -> Result<(), Box<dyn 
     let stream = TcpStream::connect(&server.addr).await?;
     drop(stream);
 
-    let mut next_client = KvClient::connect(&server.addr).await?;
+    let mut next_client = KvClient::connect(&server.addr, EngineTarget::Hot).await?;
     next_client.ping().await?;
     Ok(())
 }
@@ -167,13 +157,12 @@ async fn abrupt_disconnect_does_not_prevent_new_clients() -> Result<(), Box<dyn 
 #[tokio::test]
 async fn expired_value_is_not_observable_through_tcp() -> Result<(), Box<dyn std::error::Error>> {
     let server = RunningServer::start().await?;
-    let mut client = KvClient::connect(&server.addr).await?;
+    let mut client = KvClient::connect(&server.addr, EngineTarget::Hot).await?;
     client
         .set(
             Bytes::from_static(b"expired"),
             Bytes::from_static(b"value"),
             Some(0),
-            StorageClass::Warm,
         )
         .await?;
 

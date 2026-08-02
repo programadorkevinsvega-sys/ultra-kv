@@ -172,27 +172,27 @@ una segunda semántica de almacenamiento.
 
 - Golden snapshots, compatibilidad de versión, property tests, fuzzing y
   mutation con cero sobrevivientes.
-- Ninguna regresión en Native/Wincode frente al baseline.
+- Ninguna regresión en Native v1/Wincode frente al baseline.
 
 **Implementado**
 
 - `EngineTarget` con IDs binarios estables para los cinco motores.
 - `EngineRequest` sin `StorageClass` ni `SET_POLICY`.
 - `EngineResponse` con códigos de error estables.
-- Cabecera v2 de 24 bytes con magic, versión, target, flags, `request_id`,
+- Cabecera Native v1 de 24 bytes con magic, versión, target, flags, `request_id`,
   longitud y CRC32.
 - Parser prestado con rechazo de límites, versión, target, flags, longitud y
   checksum inválidos.
-- `EngineKvClient` dirigido con conexión persistente, secuencia local de
+- `KvClient` dirigido con conexión persistente, secuencia local de
   `request_id` y validación estricta de correlación.
-- `TcpKvServer` conserva v1 por defecto y ofrece un modo v2 dedicado que fija
-  exactamente un `EngineTarget`.
+- `TcpKvServer` sirve exclusivamente Native v1 y fija exactamente un
+  `EngineTarget`.
 - Rechazo tipado de destino incorrecto, `EXISTS`, timeout y traducción acotada
   de errores sin exponer detalles internos.
-- Respuestas v2 correlacionadas por target y `request_id`, reutilizando buffers
+- Respuestas Native v1 correlacionadas por target y `request_id`, reutilizando buffers
   de payload y envelope.
-- Gate de cero asignaciones después de warm-up para routing v2.
-- Harness `protocol_v2_decode` compilado para fuzz del envelope y payload.
+- Gate de cero asignaciones después de warm-up para routing Native v1.
+- Harness `protocol_v1_decode` compilado para fuzz del envelope y payload.
 - Gates acotados de fuzz y mutation disponibles en
   `scripts/test_mi1_fuzz.sh` y `scripts/test_mi1_mutation.sh`.
 
@@ -208,7 +208,7 @@ una segunda semántica de almacenamiento.
 - Mantener vigente la evidencia mutation de cero sobrevivientes después de
   cualquier cambio dentro de su scope.
 - Regenerar cobertura canónica y obtener 100% del alcance actual.
-- Medir Native v1 frente a v2 y aceptar explícitamente cualquier overhead.
+- Mantener los presupuestos de throughput, p99 y asignaciones de Native v1.
 
 ### Fase MI.2 - HotEngine autónomo
 
@@ -237,27 +237,26 @@ una segunda semántica de almacenamiento.
   global ni await en SET; los rechazos nunca publican estado parcial.
 - Limpieza lazy de TTL y barrido global solo cuando la admisión necesita
   recuperar capacidad.
-- Endpoint TCP v2 HOT real sobre el motor autónomo.
-- Modo `v2` en el servidor owner-thread Shared-Nothing sin MPSC, oneshot ni
+- Endpoint TCP Native v1 HOT real sobre el motor autónomo.
+- Native v1 en el servidor owner-thread Shared-Nothing sin MPSC, oneshot ni
   migración de tareas por petición.
-- `ShardedEngineKvClient` v2 con routing por hash estable, correlación local por
+- `ShardedKvClient` con routing por hash estable, correlación local por
   conexión y agregación de estadísticas.
-- Compatibilidad v1 preservada mediante
-  `ULTRA_KV_SHARED_NOTHING_PROTOCOL=v1`; v2 se activa explícitamente con `v2`.
+- Un único contrato Native v1, sin selector ni ruta de compatibilidad.
 - Runtime desplegable `ULTRA_KV_ENGINE=hot` con configuración RAM/TCP propia,
   sweeper y shutdown, sin validar ninguna variable de almacenamiento.
 - GET directo con cero asignaciones después de warm-up.
-- Buffers de respuesta TCP reutilizados por conexión y framing v1/v2 sin perder
+- Buffers de respuesta TCP reutilizados por conexión y framing Native v1 sin perder
   capacidad después de cada envío.
 - Workers Tokio configurables y fijables a CPUs permitidas mediante
   `ULTRA_KV_RUNTIME_WORKER_AFFINITY`; el generador benchmark conserva afinidad
   independiente.
 - `ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL=auto|N` permite medir el intervalo de
   consulta de la cola global sin afirmar que desactiva work-stealing.
-- SDK y servidor v2 ejecutan pipeline ordenado con límites estrictos por
+- SDK y servidor Native v1 ejecutan pipeline ordenado con límites estrictos por
   operaciones, bytes y tiempo; el servidor drena solo entrada ya disponible y
   hace un `flush` por lote bounded.
-- Telemetría opt-in de lotes v2: cantidad, errores, operaciones y bytes, con
+- Telemetría opt-in de lotes Native v1: cantidad, errores, operaciones y bytes, con
   máximos locales y dimensiones OTEL de cardinalidad fija.
 - HOT guarda un owner intrusivo pointer-sized como clave de
   `DashMap<PackedHotKey, ()>` y separa el payload en una asignación de tamaño
@@ -271,7 +270,7 @@ una segunda semántica de almacenamiento.
 - `EngineValue` mantiene codificación wire idéntica a `Bytes`; los demás
   motores siguen respaldándolo con `Bytes` y el SDK recupera `Bytes` sin copia
   después de decodificar.
-- El benchmark schema 11 aplica una profundidad idéntica a HOT v2 y RESP,
+- El benchmark schema 11 aplica una profundidad idéntica a HOT Native v1 y RESP,
   valida valores exactos y declara que la latencia pipeline es RTT de lote por
   operación.
 - Gate estructural que rechaza dependencias de disco o del orquestador híbrido.
@@ -398,7 +397,7 @@ una segunda semántica de almacenamiento.
 - Implementar pools persistentes bounded, multiplexación, timeouts,
   reconexión y cancelación.
 - Soportar routing `direct` y `unified` sin cambiar la API pública.
-- Permitir `EngineKvClient` para un destino o `UltraKvClient` para los cinco.
+- Permitir `KvClient` para un destino o `UltraKvClient` para los cinco.
 
 **Implementado**
 
@@ -508,7 +507,7 @@ ULTRA_KV_UNIFIED_ENDPOINT=127.0.0.1:6390
 `ULTRA_KV_ENGINE=all` inicia todos los endpoints a la vez. Los valores `hot`,
 `shared_nothing`, `warm`, `cold`, `persistent` y `gateway` permiten procesos
 aislados. `UltraKvClient` es la fachada simultánea y conecta sus cinco pools;
-para un solo destino se utiliza `EngineKvClient`.
+para un solo destino se utiliza `KvClient`.
 
 ## Criterio Global de Aceptación
 

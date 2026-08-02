@@ -9,8 +9,8 @@ use tracing::error;
 
 use crate::interfaces::dto::messages::DetailedEngineStats;
 use crate::sdk::client::EngineStatsResponse;
-use crate::sdk::engine_client::EngineKvClient;
-use crate::sdk::sharded_engine_client::ShardedEngineKvClient;
+use crate::sdk::client::KvClient;
+use crate::sdk::sharded_client::ShardedKvClient;
 use crate::shared::engine_target::EngineTarget;
 use crate::shared::environment::load_dotenv;
 use crate::shared::error::{KvError, KvResult};
@@ -392,20 +392,20 @@ impl EngineClientPool {
 }
 
 pub enum EngineClient {
-    Single(Box<EngineKvClient>),
-    Sharded(ShardedEngineKvClient),
+    Single(Box<KvClient>),
+    Sharded(ShardedKvClient),
 }
 
 impl EngineClient {
     pub async fn connect_single(addr: &str, target: EngineTarget) -> KvResult<Self> {
-        EngineKvClient::connect(addr, target)
+        KvClient::connect(addr, target)
             .await
             .map(Box::new)
             .map(Self::Single)
     }
 
     pub async fn connect_sharded(endpoints: &[String], target: EngineTarget) -> KvResult<Self> {
-        ShardedEngineKvClient::connect(endpoints, target)
+        ShardedKvClient::connect(endpoints, target)
             .await
             .map(Self::Sharded)
     }
@@ -635,7 +635,7 @@ mod tests {
 
     use super::{EngineClientPool, SdkRoutingMode, UltraKvClientConfig, parse_endpoints};
     use crate::infrastructure::protocol::{
-        MAX_PROTOCOL_FRAME_BYTES, decode, decode_v2_envelope, encode_into, encode_v2_envelope,
+        MAX_PROTOCOL_FRAME_BYTES, decode, decode_v1_envelope, encode_into, encode_v1_envelope,
     };
     use crate::interfaces::dto::engine_messages::{EngineRequest, EngineResponse};
     use crate::shared::engine_target::EngineTarget;
@@ -646,7 +646,7 @@ mod tests {
             .next()
             .await
             .ok_or_else(|| io::Error::other("SDK test backend connection closed"))??;
-        let envelope = decode_v2_envelope(frame.as_ref()).map_err(io::Error::other)?;
+        let envelope = decode_v1_envelope(frame.as_ref()).map_err(io::Error::other)?;
         let request = decode::<EngineRequest>(envelope.payload).map_err(io::Error::other)?;
         if envelope.target != EngineTarget::Hot || request != EngineRequest::Ping {
             return Err(io::Error::other(
@@ -663,7 +663,7 @@ mod tests {
         let mut payload = BytesMut::new();
         let mut frame = BytesMut::new();
         encode_into(&EngineResponse::Pong, &mut payload).map_err(io::Error::other)?;
-        encode_v2_envelope(
+        encode_v1_envelope(
             EngineTarget::Hot,
             request_id,
             0,

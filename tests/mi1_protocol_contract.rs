@@ -11,17 +11,17 @@ use ultra_kv::domain::services::{DefaultStoragePolicy, StoragePolicy};
 use ultra_kv::infrastructure::disk::BitcaskDiskRepository;
 use ultra_kv::infrastructure::memory::DashMapCacheRepository;
 use ultra_kv::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, V2_HEADER_BYTES, V2_MAGIC, V2_VERSION, decode, decode_v2_envelope,
-    encode, encode_into, encode_v2_envelope,
+    MAX_PROTOCOL_FRAME_BYTES, V1_HEADER_BYTES, V1_MAGIC, V1_VERSION, decode, decode_v1_envelope,
+    encode, encode_into, encode_v1_envelope,
 };
 use ultra_kv::interfaces::tcp::TcpKvServer;
 use ultra_kv::{
-    BorrowedEngineRequest, DetailedEngineStats, EngineErrorCode, EngineKvClient, EngineRequest,
-    EngineResponse, EngineTarget, KvError,
+    BorrowedEngineRequest, DetailedEngineStats, EngineErrorCode, EngineRequest, EngineResponse,
+    EngineTarget, KvClient, KvError,
 };
 
 #[test]
-fn public_v2_contract_routes_the_same_payload_to_every_engine_target()
+fn public_v1_contract_routes_the_same_payload_to_every_engine_target()
 -> Result<(), Box<dyn std::error::Error>> {
     let request = EngineRequest::Set {
         key: Bytes::from_static(b"key"),
@@ -33,8 +33,8 @@ fn public_v2_contract_routes_the_same_payload_to_every_engine_target()
     for (index, target) in EngineTarget::ALL.into_iter().enumerate() {
         let request_id = u64::try_from(index + 1)?;
         let mut frame = BytesMut::new();
-        encode_v2_envelope(target, request_id, 0, payload.as_ref(), &mut frame)?;
-        let envelope = decode_v2_envelope(frame.as_ref())?;
+        encode_v1_envelope(target, request_id, 0, payload.as_ref(), &mut frame)?;
+        let envelope = decode_v1_envelope(frame.as_ref())?;
         let borrowed: BorrowedEngineRequest<'_> = decode(envelope.payload)?;
 
         assert_eq!(envelope.target, target);
@@ -45,19 +45,19 @@ fn public_v2_contract_routes_the_same_payload_to_every_engine_target()
 }
 
 #[test]
-fn v2_header_and_typed_error_golden_bytes_are_stable() -> Result<(), Box<dyn std::error::Error>> {
+fn v1_header_and_typed_error_golden_bytes_are_stable() -> Result<(), Box<dyn std::error::Error>> {
     let mut frame = BytesMut::new();
-    encode_v2_envelope(EngineTarget::Hot, 1, 0, b"", &mut frame)?;
+    encode_v1_envelope(EngineTarget::Hot, 1, 0, b"", &mut frame)?;
 
-    let mut expected = Vec::from(V2_MAGIC);
-    expected.push(V2_VERSION);
+    let mut expected = Vec::from(V1_MAGIC);
+    expected.push(V1_VERSION);
     expected.push(EngineTarget::Hot.as_u8());
     expected.extend_from_slice(&0_u16.to_le_bytes());
     expected.extend_from_slice(&1_u64.to_le_bytes());
     expected.extend_from_slice(&0_u32.to_le_bytes());
     expected.extend_from_slice(&0_u32.to_le_bytes());
     assert_eq!(frame.as_ref(), expected.as_slice());
-    assert_eq!(frame.len(), V2_HEADER_BYTES);
+    assert_eq!(frame.len(), V1_HEADER_BYTES);
 
     let response = EngineResponse::Error {
         code: EngineErrorCode::ENGINE_UNAVAILABLE,
@@ -68,7 +68,7 @@ fn v2_header_and_typed_error_golden_bytes_are_stable() -> Result<(), Box<dyn std
 }
 
 #[tokio::test]
-async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
+async fn targeted_client_executes_the_complete_contract_on_one_v1_connection()
 -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?.to_string();
@@ -87,7 +87,7 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
                 .await
                 .expect("targeted request")
                 .expect("targeted frame");
-            let envelope = decode_v2_envelope(frame.as_ref()).expect("request envelope");
+            let envelope = decode_v1_envelope(frame.as_ref()).expect("request envelope");
             assert_eq!(envelope.target, EngineTarget::Hot);
             assert_eq!(envelope.request_id, expected_request_id);
             let request: EngineRequest = decode(envelope.payload).expect("engine request");
@@ -127,7 +127,7 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
                 },
             };
             encode_into(&response, &mut response_payload).expect("encode response payload");
-            encode_v2_envelope(
+            encode_v1_envelope(
                 EngineTarget::Hot,
                 expected_request_id,
                 0,
@@ -142,7 +142,7 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
         }
     });
 
-    let mut client = EngineKvClient::connect(&address, EngineTarget::Hot).await?;
+    let mut client = KvClient::connect(&address, EngineTarget::Hot).await?;
     assert_eq!(client.target(), EngineTarget::Hot);
     client.ping().await?;
     client
@@ -180,7 +180,7 @@ async fn targeted_server_enforces_endpoint_identity_and_executes_hot_contract()
         disk,
         policy,
     )?);
-    let server = TcpKvServer::bind_targeted_engine(
+    let server = TcpKvServer::bind(
         "127.0.0.1:0",
         DashMapEngine::new(use_case),
         EngineTarget::Hot,
@@ -192,7 +192,7 @@ async fn targeted_server_enforces_endpoint_identity_and_executes_hot_contract()
     let server_task =
         tokio::spawn(async move { server.run_until(server_shutdown.cancelled()).await });
 
-    let mut hot = EngineKvClient::connect(&address, EngineTarget::Hot).await?;
+    let mut hot = KvClient::connect(&address, EngineTarget::Hot).await?;
     hot.ping().await?;
     hot.set(
         Bytes::from_static(b"hot-key"),
@@ -216,7 +216,7 @@ async fn targeted_server_enforces_endpoint_identity_and_executes_hot_contract()
         Err(KvError::RemoteEngine { code: 5, .. })
     ));
 
-    let mut wrong_target = EngineKvClient::connect(&address, EngineTarget::Warm).await?;
+    let mut wrong_target = KvClient::connect(&address, EngineTarget::Warm).await?;
     assert!(matches!(
         wrong_target.ping().await,
         Err(KvError::RemoteEngine { code: 1, .. })

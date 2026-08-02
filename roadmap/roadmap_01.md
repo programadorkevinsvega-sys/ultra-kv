@@ -454,13 +454,12 @@ Ya existe:
 
 - `UltraKvClient` con `hot`, `shared_nothing`, `warm`, `cold` y `persistent`.
 - Cinco pools persistentes bounded, cancel-safe y con timeout tipado.
-- Contrato v2 con destino y `request_id`, validación estricta de correlación y
+- Contrato Native v1 con destino y `request_id`, validación estricta de correlación y
   errores tipados.
-- Endpoints v2 independientes para los cinco motores.
+- Endpoints Native v1 independientes para los cinco motores.
 - HotEngine y SharedNothingEngine RAM-only con targets y topologías distintas.
-- Shared-Nothing puede servir el mismo protocolo targeted v2 con
-  `ULTRA_KV_SHARED_NOTHING_PROTOCOL=v2`; el modo v1 permanece compatible.
-- Cliente `ShardedEngineKvClient` v2 que conserva routing por hash y ejecución
+- Shared-Nothing sirve el mismo protocolo Native v1 sin selector de versión.
+- Cliente `ShardedKvClient` que conserva routing por hash y ejecución
   en el worker propietario.
 - WarmEngine con RAM/pipeline/Bitcask propios, ColdEngine eventual disk-only y
   PersistentEngine durable disk-only.

@@ -23,7 +23,7 @@ no per-operation MPSC, oneshot, shared map, or cross-shard lock.
 The interface depends on the synchronous `LocalRamEngine` domain port and
 receives a statically dispatched factory from the composition root. The
 concrete `SharedNothingEngine` remains isolated under infrastructure. The
-server accepts only HOT records and implements the same Native/Wincode Ping,
+server accepts only HOT records and implements the same Native v1/Wincode Ping,
 GET, SET, DELETE, SET_POLICY, Stats, and DetailedStats contract. Resource
 limits, TTL, capacity, connection admission, frame bounds, startup failure,
 shutdown, RED metrics, and process USE metrics are explicit and opt-in.

@@ -17,12 +17,12 @@ use ultra_kv::bootstrap::config::{
 };
 use ultra_kv::bootstrap::telemetry::{TelemetryConfig, TelemetryRuntime};
 use ultra_kv::bootstrap::wiring::{
-    build_app, build_bitcask_app, build_cold_app, build_persistent_app, build_warm_app,
+    build_bitcask_app, build_cold_app, build_persistent_app, build_warm_app,
 };
 use ultra_kv::infrastructure::memory::{HotEngine, SharedNothingEngine};
 use ultra_kv::interfaces::tcp::{
-    SharedNothingProtocolMode, SharedNothingServer, SharedNothingServerConfig, TcpKvServer,
-    TcpServerConfig, UnifiedGateway, UnifiedGatewayConfig, run_shared_nothing_server_from_env,
+    SharedNothingServer, SharedNothingServerConfig, TcpKvServer, TcpServerConfig, UnifiedGateway,
+    UnifiedGatewayConfig, run_shared_nothing_server_from_env,
 };
 use ultra_kv::shared::cpu::pin_current_thread;
 use ultra_kv::{EngineTarget, KvError, KvResult};
@@ -34,10 +34,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("shared-nothing-server") {
         run_shared_nothing_server_from_env(SharedNothingEngine::new)?;
-        return Ok(());
-    }
-    if args.get(1).map(String::as_str) == Some("benchmark-legacy-server") {
-        multithread_runtime()?.block_on(run_legacy_benchmark_runtime())?;
         return Ok(());
     }
     if args.get(1).map(String::as_str) == Some("benchmark-bitcask-server") {
@@ -68,27 +64,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-async fn run_legacy_benchmark_runtime() -> Result<(), Box<dyn std::error::Error>> {
-    let config = ServerConfig::from_env()?;
-    let app = build_app(&config)?;
-    let server = TcpKvServer::bind_with_config(
-        &config.bind_addr,
-        app.use_case.clone(),
-        tcp_config(&config, false),
-    )
-    .await?;
-    let server_result = server
-        .run_until(async {
-            report_shutdown_signal(shutdown_signal().await);
-        })
-        .await;
-    let app_shutdown_result = app.shutdown().await;
-    report_shutdown_complete();
-    server_result?;
-    app_shutdown_result?;
-    Ok(())
-}
-
 async fn run_bitcask_benchmark_runtime() -> Result<(), Box<dyn std::error::Error>> {
     let config = ServerConfig::from_env()?;
     let durability = BitcaskEngineDurability::parse(
@@ -97,9 +72,14 @@ async fn run_bitcask_benchmark_runtime() -> Result<(), Box<dyn std::error::Error
         })?,
     )?;
     let app = build_bitcask_app(&config, durability)?;
-    let server = TcpKvServer::bind_engine_with_config(
+    let target = match durability {
+        BitcaskEngineDurability::Eventual => EngineTarget::Cold,
+        BitcaskEngineDurability::Durable => EngineTarget::Persistent,
+    };
+    let server = TcpKvServer::bind_with_config(
         &config.bind_addr,
         app.engine.clone(),
+        target,
         tcp_config(&config, false),
     )
     .await?;
@@ -216,14 +196,14 @@ async fn run_hot_runtime() -> Result<(), Box<dyn std::error::Error>> {
         idle_timeout: Duration::from_millis(config.tcp_idle_timeout_ms),
         io_timeout: Duration::from_millis(config.tcp_io_timeout_ms),
         shutdown_grace: Duration::from_millis(config.shutdown_grace_ms),
-        v2_pipeline_max_ops: config.tcp_v2_pipeline_max_ops,
-        v2_pipeline_max_bytes: config.tcp_v2_pipeline_max_bytes,
-        v2_pipeline_max_duration: Duration::from_micros(config.tcp_v2_pipeline_max_micros),
+        v1_pipeline_max_ops: config.tcp_v1_pipeline_max_ops,
+        v1_pipeline_max_bytes: config.tcp_v1_pipeline_max_bytes,
+        v1_pipeline_max_duration: Duration::from_micros(config.tcp_v1_pipeline_max_micros),
         busy_poll_duration: Duration::from_micros(config.tcp_busy_poll_micros),
         metrics_enabled: config.metrics_enabled,
         external_telemetry_enabled,
     };
-    let server = match TcpKvServer::bind_targeted_engine_with_config(
+    let server = match TcpKvServer::bind_with_config(
         &config.bind_addr,
         engine.clone(),
         EngineTarget::Hot,
@@ -270,7 +250,7 @@ async fn run_warm_runtime() -> Result<(), Box<dyn std::error::Error>> {
     telemetry.start_process_metrics();
 
     let app = build_warm_app(&config)?;
-    let server = TcpKvServer::bind_targeted_engine_with_config(
+    let server = TcpKvServer::bind_with_config(
         &config.bind_addr,
         app.engine.clone(),
         EngineTarget::Warm,
@@ -300,7 +280,7 @@ async fn run_cold_runtime() -> Result<(), Box<dyn std::error::Error>> {
     telemetry.start_process_metrics();
 
     let app = build_cold_app(&config)?;
-    let server = TcpKvServer::bind_targeted_engine_with_config(
+    let server = TcpKvServer::bind_with_config(
         &config.bind_addr,
         app.engine.clone(),
         EngineTarget::Cold,
@@ -330,7 +310,7 @@ async fn run_persistent_runtime() -> Result<(), Box<dyn std::error::Error>> {
     telemetry.start_process_metrics();
 
     let app = build_persistent_app(&config)?;
-    let server = TcpKvServer::bind_targeted_engine_with_config(
+    let server = TcpKvServer::bind_with_config(
         &config.bind_addr,
         app.engine.clone(),
         EngineTarget::Persistent,
@@ -357,8 +337,7 @@ async fn run_all_runtime() -> Result<(), Box<dyn std::error::Error>> {
     let warm_config = ServerConfig::from_env_for_target(EngineTarget::Warm)?;
     let cold_config = ServerConfig::from_env_for_target(EngineTarget::Cold)?;
     let persistent_config = ServerConfig::from_env_for_target(EngineTarget::Persistent)?;
-    let mut shared_config = SharedNothingServerConfig::from_env()?;
-    shared_config.protocol_mode = SharedNothingProtocolMode::TargetedV2;
+    let shared_config = SharedNothingServerConfig::from_env()?;
     let telemetry_config = TelemetryConfig::from_env()?;
     let external_telemetry_enabled = telemetry_config.enabled;
     let mut telemetry = TelemetryRuntime::initialize(telemetry_config, &hot_config.rust_log)?;
@@ -370,28 +349,28 @@ async fn run_all_runtime() -> Result<(), Box<dyn std::error::Error>> {
     let persistent_app = build_persistent_app(&persistent_config)?;
     let shared_server = SharedNothingServer::start(shared_config, SharedNothingEngine::new)?;
 
-    let hot_server = TcpKvServer::bind_targeted_engine_with_config(
+    let hot_server = TcpKvServer::bind_with_config(
         &hot_config.bind_addr,
         hot_engine.clone(),
         EngineTarget::Hot,
         hot_tcp_config(&hot_config, external_telemetry_enabled),
     )
     .await?;
-    let warm_server = TcpKvServer::bind_targeted_engine_with_config(
+    let warm_server = TcpKvServer::bind_with_config(
         &warm_config.bind_addr,
         warm_app.engine.clone(),
         EngineTarget::Warm,
         tcp_config(&warm_config, external_telemetry_enabled),
     )
     .await?;
-    let cold_server = TcpKvServer::bind_targeted_engine_with_config(
+    let cold_server = TcpKvServer::bind_with_config(
         &cold_config.bind_addr,
         cold_app.engine.clone(),
         EngineTarget::Cold,
         tcp_config(&cold_config, external_telemetry_enabled),
     )
     .await?;
-    let persistent_server = TcpKvServer::bind_targeted_engine_with_config(
+    let persistent_server = TcpKvServer::bind_with_config(
         &persistent_config.bind_addr,
         persistent_app.engine.clone(),
         EngineTarget::Persistent,
@@ -519,9 +498,9 @@ fn tcp_config(config: &ServerConfig, external_telemetry_enabled: bool) -> TcpSer
         idle_timeout: Duration::from_millis(config.tcp_idle_timeout_ms),
         io_timeout: Duration::from_millis(config.tcp_io_timeout_ms),
         shutdown_grace: Duration::from_millis(config.shutdown_grace_ms),
-        v2_pipeline_max_ops: config.tcp_v2_pipeline_max_ops,
-        v2_pipeline_max_bytes: config.tcp_v2_pipeline_max_bytes,
-        v2_pipeline_max_duration: Duration::from_micros(config.tcp_v2_pipeline_max_micros),
+        v1_pipeline_max_ops: config.tcp_v1_pipeline_max_ops,
+        v1_pipeline_max_bytes: config.tcp_v1_pipeline_max_bytes,
+        v1_pipeline_max_duration: Duration::from_micros(config.tcp_v1_pipeline_max_micros),
         busy_poll_duration: Duration::from_micros(config.tcp_busy_poll_micros),
         metrics_enabled: config.metrics_enabled,
         external_telemetry_enabled,
@@ -535,9 +514,9 @@ fn hot_tcp_config(config: &HotServerConfig, external_telemetry_enabled: bool) ->
         idle_timeout: Duration::from_millis(config.tcp_idle_timeout_ms),
         io_timeout: Duration::from_millis(config.tcp_io_timeout_ms),
         shutdown_grace: Duration::from_millis(config.shutdown_grace_ms),
-        v2_pipeline_max_ops: config.tcp_v2_pipeline_max_ops,
-        v2_pipeline_max_bytes: config.tcp_v2_pipeline_max_bytes,
-        v2_pipeline_max_duration: Duration::from_micros(config.tcp_v2_pipeline_max_micros),
+        v1_pipeline_max_ops: config.tcp_v1_pipeline_max_ops,
+        v1_pipeline_max_bytes: config.tcp_v1_pipeline_max_bytes,
+        v1_pipeline_max_duration: Duration::from_micros(config.tcp_v1_pipeline_max_micros),
         busy_poll_duration: Duration::from_micros(config.tcp_busy_poll_micros),
         metrics_enabled: config.metrics_enabled,
         external_telemetry_enabled,

@@ -6,7 +6,7 @@ are green. Canonical coverage and the remaining deep gates are not current.
 
 | Requirement | Planned production scope | Required automated evidence | Required telemetry |
 |---|---|---|---|
-| Stable target IDs and protocol version | protocol v2 header and DTO | golden snapshots, round-trip, unknown version/target, fuzz, mutation | protocol errors by bounded code |
+| Stable target IDs and protocol version | Native v1 header and DTO | golden snapshots, round-trip, unknown version/target, fuzz, mutation | protocol errors by bounded code |
 | Borrowed routing without payload copies | protocol frame parser, UnifiedGateway | allocation test, malformed/truncated/oversized frames | decode latency and failures |
 | HOT isolation | HotEngine process and compact record | common contract, zero disk I/O, TTL, capacity, Loom/Miri where applicable | RED plus RAM/CPU/capacity USE |
 | Shared-Nothing isolation | owner-thread shards and dedicated target | stable routing, misrouting, per-shard limits, startup/shutdown and saturation | RED plus per-shard RAM/CPU/capacity USE |
@@ -46,7 +46,7 @@ Current evidence:
 - `artifacts/verify/mi0-independent-engines/latest.json`: `ok`.
 - `artifacts/verify/mi1-protocol-foundation/latest.json`: `ok`, 25 passed,
   0 failed and zero allocations in borrowed v2 routing after warm-up.
-- `fuzz/fuzz_targets/protocol_v2_decode.rs`: build verified; timed fuzz
+- `fuzz/fuzz_targets/protocol_v1_decode.rs`: build verified; timed fuzz
   execution remains pending.
 - `artifacts/verify/mi2-hot-engine/latest.json`: `ok`, 22 passed, 0 failed,
   compact records without stored class metadata, structural disk isolation,

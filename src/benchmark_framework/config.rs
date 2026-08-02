@@ -7,7 +7,7 @@ use crate::benchmark_framework::metrics::affinity::parse_cpu_set;
 use crate::benchmark_framework::model::{
     BenchmarkCaseOrder, BenchmarkConfig, EngineKind, HardwareCounterMode, ScenarioKind,
 };
-use crate::infrastructure::protocol::V2_MAX_PIPELINE_OPS;
+use crate::infrastructure::protocol::V1_MAX_PIPELINE_OPS;
 use crate::shared::capacity::parse_byte_size;
 
 const MAX_BENCHMARK_CONCURRENCY: usize = 4_096;
@@ -315,9 +315,9 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
             );
         }
     }
-    if pipeline_depth == 0 || pipeline_depth > V2_MAX_PIPELINE_OPS {
+    if pipeline_depth == 0 || pipeline_depth > V1_MAX_PIPELINE_OPS {
         bail!(
-            "pipeline depth must be between 1 and {V2_MAX_PIPELINE_OPS} operations per connection"
+            "pipeline depth must be between 1 and {V1_MAX_PIPELINE_OPS} operations per connection"
         );
     }
     for concurrency in &concurrency_levels {

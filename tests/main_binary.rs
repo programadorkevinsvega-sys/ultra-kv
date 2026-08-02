@@ -6,8 +6,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
 use ultra_kv::{
-    EngineKvClient, EngineTarget, SdkRoutingMode, ShardedEngineKvClient, ShardedKvClient,
-    StorageClass, UltraKvClient, UltraKvClientConfig,
+    EngineTarget, KvClient, SdkRoutingMode, ShardedKvClient, UltraKvClient, UltraKvClientConfig,
 };
 
 const SERVER_WAIT_ATTEMPTS: usize = 100;
@@ -181,7 +180,11 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
 
     for (name, value) in invalid_values {
         let mut command = isolated_server_command(temp.path())?;
-        let output = command.env(name, value).output().await?;
+        let output = command
+            .env("ULTRA_KV_ENGINE", "all")
+            .env(name, value)
+            .output()
+            .await?;
         assert!(
             !output.status.success(),
             "{name}={value:?} was unexpectedly accepted"
@@ -189,7 +192,6 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
     }
 
     for name in [
-        "ULTRA_KV_ENGINE",
         "ULTRA_KV_SWEEP_INTERVAL_MS",
         "ULTRA_KV_SWEEP_CHUNK_SIZE",
         "ULTRA_KV_MAX_KEY_BYTES",
@@ -220,24 +222,27 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
         "ULTRA_KV_BITCASK_READ_BUFFER_ACQUIRE_TIMEOUT_MS",
     ] {
         let mut missing = isolated_server_command(temp.path())?;
-        missing.env_remove(name);
+        missing.env("ULTRA_KV_ENGINE", "all").env_remove(name);
         assert!(!missing.output().await?.status.success());
     }
 
     let mut invalid_direct = isolated_server_command(temp.path())?;
     invalid_direct
+        .env("ULTRA_KV_ENGINE", "cold")
         .env("ULTRA_KV_IO_URING_QUEUE_DEPTH", "0")
         .env("ULTRA_KV_WARM_STORAGE_BACKEND", "io_uring");
     assert!(!invalid_direct.output().await?.status.success());
 
     let mut buffered_storage_denied = isolated_server_command(temp.path())?;
     buffered_storage_denied
+        .env("ULTRA_KV_ENGINE", "cold")
         .env("ULTRA_KV_WARM_STORAGE_BACKEND", "posix")
         .env("ULTRA_KV_ALLOW_BUFFERED_STORAGE", "false");
     assert!(!buffered_storage_denied.output().await?.status.success());
 
     let mut buffered_storage_explicit = isolated_server_command(temp.path())?;
     buffered_storage_explicit
+        .env("ULTRA_KV_ENGINE", "cold")
         .env("ULTRA_KV_WARM_STORAGE_BACKEND", "posix")
         .env("ULTRA_KV_ALLOW_BUFFERED_STORAGE", "true")
         .env("ULTRA_KV_SEGMENT_MAX_BYTES", "0");
@@ -250,6 +255,7 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
 
     let mut buffered_fallback_denied = isolated_server_command(temp.path())?;
     buffered_fallback_denied
+        .env("ULTRA_KV_ENGINE", "cold")
         .env("ULTRA_KV_WARM_STORAGE_BACKEND", "io_uring")
         .env("ULTRA_KV_DIRECT_IO_FALLBACK", "unsupported-only")
         .env("ULTRA_KV_ALLOW_BUFFERED_STORAGE", "false");
@@ -257,6 +263,7 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
 
     let mut io_uring_selected = isolated_server_command(temp.path())?;
     io_uring_selected
+        .env("ULTRA_KV_ENGINE", "cold")
         .env("ULTRA_KV_WARM_STORAGE_BACKEND", "io_uring")
         .env("ULTRA_KV_SEGMENT_MAX_BYTES", "0");
     assert!(!io_uring_selected.output().await?.status.success());
@@ -406,7 +413,7 @@ async fn main_binary_serves_requests_and_shuts_down_on_sigterm()
 }
 
 #[tokio::test]
-async fn main_binary_selects_shared_nothing_and_serves_the_hot_contract()
+async fn main_binary_exposes_shared_nothing_through_native_v1()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let endpoints = vec![reserve_endpoint()?, reserve_endpoint()?];
@@ -418,77 +425,6 @@ async fn main_binary_selects_shared_nothing_and_serves_the_hot_contract()
             endpoints.len().to_string(),
         )
         .env("ULTRA_KV_SHARED_NOTHING_ENDPOINTS", endpoints.join(","))
-        .env("ULTRA_KV_SHARED_NOTHING_PROTOCOL", "v1")
-        .env("ULTRA_KV_LOGGING_ENABLED", "false")
-        .env("ULTRA_KV_METRICS_ENABLED", "false")
-        .env("ULTRA_KV_OTEL_ENABLED", "false")
-        .env("ULTRA_KV_PROFILING_ENABLED", "false")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-
-    let interaction = async {
-        let mut client = wait_for_sharded_client(&endpoints).await?;
-        client.ping().await?;
-        client
-            .set(
-                Bytes::from_static(b"shared-main"),
-                Bytes::from_static(b"value"),
-                None,
-                StorageClass::Hot,
-            )
-            .await?;
-        assert_eq!(
-            client.get(Bytes::from_static(b"shared-main")).await?,
-            Some(Bytes::from_static(b"value"))
-        );
-        assert!(
-            client
-                .set(
-                    Bytes::from_static(b"unsupported"),
-                    Bytes::from_static(b"value"),
-                    None,
-                    StorageClass::Warm,
-                )
-                .await
-                .is_err()
-        );
-        Ok::<(), Box<dyn std::error::Error>>(())
-    }
-    .await;
-
-    let status = terminate(&mut child).await?;
-    let mut child_stderr = String::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        stderr.read_to_string(&mut child_stderr).await?;
-    }
-    if let Err(error) = interaction {
-        return Err(format!(
-            "shared-nothing interaction failed: {error}; child stderr: {child_stderr}"
-        )
-        .into());
-    }
-    assert!(
-        status.success(),
-        "shared-nothing server exited with {status}; stderr: {child_stderr}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn main_binary_exposes_shared_nothing_through_targeted_v2()
--> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let endpoints = vec![reserve_endpoint()?, reserve_endpoint()?];
-    let mut command = isolated_server_command(temp.path())?;
-    command
-        .env("ULTRA_KV_ENGINE", "shared_nothing")
-        .env(
-            "ULTRA_KV_SHARED_NOTHING_SHARDS",
-            endpoints.len().to_string(),
-        )
-        .env("ULTRA_KV_SHARED_NOTHING_ENDPOINTS", endpoints.join(","))
-        .env("ULTRA_KV_SHARED_NOTHING_PROTOCOL", "v2")
         .env("ULTRA_KV_LOGGING_ENABLED", "false")
         .env("ULTRA_KV_METRICS_ENABLED", "false")
         .env("ULTRA_KV_OTEL_ENABLED", "false")
@@ -498,17 +434,16 @@ async fn main_binary_exposes_shared_nothing_through_targeted_v2()
     let mut child = command.spawn()?;
 
     let interaction = async {
-        let mut client =
-            wait_for_sharded_engine_client(&endpoints, EngineTarget::SharedNothing).await?;
+        let mut client = wait_for_sharded_client(&endpoints, EngineTarget::SharedNothing).await?;
         client
             .set(
-                Bytes::from_static(b"shared-v2-main"),
+                Bytes::from_static(b"shared-v1-main"),
                 Bytes::from_static(b"value"),
                 None,
             )
             .await?;
         assert_eq!(
-            client.get(Bytes::from_static(b"shared-v2-main")).await?,
+            client.get(Bytes::from_static(b"shared-v1-main")).await?,
             Some(Bytes::from_static(b"value"))
         );
         Ok::<(), Box<dyn std::error::Error>>(())
@@ -519,19 +454,19 @@ async fn main_binary_exposes_shared_nothing_through_targeted_v2()
     interaction?;
     assert!(
         status.success(),
-        "shared-nothing v2 server exited with {status}"
+        "shared-nothing v1 server exited with {status}"
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn main_binary_selects_the_independent_hot_service() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn main_binary_defaults_to_the_independent_hot_service()
+-> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let endpoint = reserve_endpoint()?;
     let mut command = isolated_server_command(temp.path())?;
     command
-        .env("ULTRA_KV_ENGINE", "hot")
+        .env_remove("ULTRA_KV_ENGINE")
         .env("ULTRA_KV_HOT_ENDPOINT", endpoint.as_str())
         .env("ULTRA_KV_DATA_DIR", temp.path().join("must-not-be-created"))
         .env("ULTRA_KV_DATA_FILE", "")
@@ -596,7 +531,6 @@ async fn main_binary_all_runs_five_independent_engines_and_the_unified_gateway()
             "ULTRA_KV_SHARED_NOTHING_ENDPOINTS",
             shared_endpoints.join(","),
         )
-        .env("ULTRA_KV_SHARED_NOTHING_PROTOCOL", "v2")
         .env("ULTRA_KV_WARM_ENDPOINT", &warm_endpoint)
         .env("ULTRA_KV_COLD_ENDPOINT", &cold_endpoint)
         .env("ULTRA_KV_PERSISTENT_ENDPOINT", &persistent_endpoint)
@@ -693,10 +627,10 @@ async fn main_binary_all_runs_five_independent_engines_and_the_unified_gateway()
 async fn wait_for_engine_client(
     addr: &str,
     target: EngineTarget,
-) -> Result<EngineKvClient, Box<dyn std::error::Error>> {
+) -> Result<KvClient, Box<dyn std::error::Error>> {
     let mut last_error = None;
     for _ in 0..SERVER_WAIT_ATTEMPTS {
-        match EngineKvClient::connect(addr, target).await {
+        match KvClient::connect(addr, target).await {
             Ok(mut client) => match client.ping().await {
                 Ok(()) => return Ok(client),
                 Err(error) => last_error = Some(error.to_string()),
@@ -714,32 +648,11 @@ async fn wait_for_engine_client(
 
 async fn wait_for_sharded_client(
     endpoints: &[String],
+    target: EngineTarget,
 ) -> Result<ShardedKvClient, Box<dyn std::error::Error>> {
     let mut last_error = None;
     for _ in 0..SERVER_WAIT_ATTEMPTS {
-        match ShardedKvClient::connect(endpoints).await {
-            Ok(mut client) => match client.ping().await {
-                Ok(()) => return Ok(client),
-                Err(error) => last_error = Some(error.to_string()),
-            },
-            Err(error) => last_error = Some(error.to_string()),
-        }
-        sleep(Duration::from_millis(25)).await;
-    }
-    Err(format!(
-        "shared-nothing server did not become ready: {}",
-        last_error.unwrap_or_else(|| "no connection attempt completed".to_string())
-    )
-    .into())
-}
-
-async fn wait_for_sharded_engine_client(
-    endpoints: &[String],
-    target: EngineTarget,
-) -> Result<ShardedEngineKvClient, Box<dyn std::error::Error>> {
-    let mut last_error = None;
-    for _ in 0..SERVER_WAIT_ATTEMPTS {
-        match ShardedEngineKvClient::connect(endpoints, target).await {
+        match ShardedKvClient::connect(endpoints, target).await {
             Ok(mut client) => match client.ping().await {
                 Ok(()) => return Ok(client),
                 Err(error) => last_error = Some(error.to_string()),

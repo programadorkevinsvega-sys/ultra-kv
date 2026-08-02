@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, decode, decode_v2_envelope, encode_into, encode_v2_envelope,
+    MAX_PROTOCOL_FRAME_BYTES, decode, decode_v1_envelope, encode_into, encode_v1_envelope,
 };
 use crate::interfaces::dto::engine_messages::{
     EngineRequest, EngineResponse, engine_error_response,
@@ -415,7 +415,7 @@ async fn run_gateway_connection(
                 Ok(None) | Err(_) => break,
             },
         };
-        let envelope = decode_v2_envelope(frame.as_ref()).map_err(io::Error::other)?;
+        let envelope = decode_v1_envelope(frame.as_ref()).map_err(io::Error::other)?;
         let request = decode::<EngineRequest>(envelope.payload).map_err(io::Error::other)?;
         let response = context
             .pools
@@ -423,7 +423,7 @@ async fn run_gateway_connection(
             .execute(request)
             .await;
         encode_into(&response, &mut response_payload).map_err(io::Error::other)?;
-        encode_v2_envelope(
+        encode_v1_envelope(
             envelope.target,
             envelope.request_id,
             0,
@@ -528,7 +528,7 @@ mod tests {
 
     use super::{GatewayPool, GatewayRoute};
     use crate::infrastructure::protocol::{
-        MAX_PROTOCOL_FRAME_BYTES, decode, decode_v2_envelope, encode_into, encode_v2_envelope,
+        MAX_PROTOCOL_FRAME_BYTES, decode, decode_v1_envelope, encode_into, encode_v1_envelope,
     };
     use crate::interfaces::dto::engine_messages::{EngineErrorCode, EngineRequest, EngineResponse};
     use crate::shared::engine_target::EngineTarget;
@@ -538,7 +538,7 @@ mod tests {
             .next()
             .await
             .ok_or_else(|| io::Error::other("gateway backend connection closed"))??;
-        let envelope = decode_v2_envelope(frame.as_ref()).map_err(io::Error::other)?;
+        let envelope = decode_v1_envelope(frame.as_ref()).map_err(io::Error::other)?;
         let request = decode::<EngineRequest>(envelope.payload).map_err(io::Error::other)?;
         if envelope.target != EngineTarget::Hot || request != EngineRequest::Ping {
             return Err(io::Error::other(format!(
@@ -556,7 +556,7 @@ mod tests {
         response_frame: &mut BytesMut,
     ) -> io::Result<()> {
         encode_into(&EngineResponse::Pong, response_payload).map_err(io::Error::other)?;
-        encode_v2_envelope(
+        encode_v1_envelope(
             EngineTarget::Hot,
             request_id,
             0,

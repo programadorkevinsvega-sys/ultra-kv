@@ -13,8 +13,8 @@ use ultra_kv::interfaces::tcp::TcpKvServer;
 use ultra_kv::sdk::KvClient;
 use ultra_kv::{
     BitcaskEngine, BitcaskEngineConfig, BitcaskEngineDurability, DashMapEngine,
-    DefaultStoragePolicy, KvEngine, KvError, KvResult, KvUseCase, StorageClass, WarmPipeline,
-    WarmPipelineConfig,
+    DefaultStoragePolicy, EngineTarget, KvEngine, KvError, KvResult, KvUseCase, StorageClass,
+    WarmPipeline, WarmPipelineConfig,
 };
 
 use ultra_kv::infrastructure::memory::DashMapCacheRepository;
@@ -303,20 +303,19 @@ async fn bitcask_engine_uses_the_common_tcp_sdk_path() -> Result<(), Box<dyn std
         BitcaskEngineDurability::Eventual,
         true,
     )?;
-    let server = TcpKvServer::bind_engine("127.0.0.1:0", engine.clone()).await?;
+    let server = TcpKvServer::bind("127.0.0.1:0", engine.clone(), EngineTarget::Cold).await?;
     let endpoint = server.local_addr()?.to_string();
     let shutdown = CancellationToken::new();
     let server_shutdown = shutdown.clone();
     let task = tokio::spawn(async move { server.run_until(server_shutdown.cancelled()).await });
 
-    let mut client = KvClient::connect(&endpoint).await?;
+    let mut client = KvClient::connect(&endpoint, EngineTarget::Cold).await?;
     client.ping().await?;
     client
         .set(
             Bytes::from_static(b"tcp"),
             Bytes::from_static(b"value"),
             None,
-            StorageClass::Cold,
         )
         .await?;
     assert_eq!(

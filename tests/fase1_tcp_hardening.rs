@@ -8,6 +8,7 @@ use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+use ultra_kv::application::dashmap_engine::DashMapEngine;
 use ultra_kv::bootstrap::config::ServerConfig;
 use ultra_kv::bootstrap::wiring::{AppWiring, build_app};
 use ultra_kv::domain::entities::record::ValueRecord;
@@ -18,7 +19,7 @@ use ultra_kv::infrastructure::disk::BitcaskDiskRepository;
 use ultra_kv::infrastructure::memory::DashMapCacheRepository;
 use ultra_kv::interfaces::tcp::{TcpKvServer, TcpServerConfig, TcpServerStats, TcpServerTelemetry};
 use ultra_kv::sdk::client::KvClient;
-use ultra_kv::{HybridCacheConfig, KvLimits, KvUseCase};
+use ultra_kv::{EngineTarget, HybridCacheConfig, KvLimits, KvUseCase};
 
 struct RunningServer {
     _dir: TempDir,
@@ -50,9 +51,9 @@ impl RunningServer {
             tcp_idle_timeout_ms: tcp.idle_timeout.as_millis() as u64,
             tcp_io_timeout_ms: tcp.io_timeout.as_millis() as u64,
             shutdown_grace_ms: tcp.shutdown_grace.as_millis() as u64,
-            tcp_v2_pipeline_max_ops: tcp.v2_pipeline_max_ops,
-            tcp_v2_pipeline_max_bytes: tcp.v2_pipeline_max_bytes,
-            tcp_v2_pipeline_max_micros: tcp.v2_pipeline_max_duration.as_micros() as u64,
+            tcp_v1_pipeline_max_ops: tcp.v1_pipeline_max_ops,
+            tcp_v1_pipeline_max_bytes: tcp.v1_pipeline_max_bytes,
+            tcp_v1_pipeline_max_micros: tcp.v1_pipeline_max_duration.as_micros() as u64,
             tcp_busy_poll_micros: tcp.busy_poll_duration.as_micros() as u64,
             cache_max_entries: 4_096,
             cache_memory_limit_bytes: u64::MAX,
@@ -75,8 +76,13 @@ impl RunningServer {
             rust_log: "info".to_string(),
         };
         let app = build_app(&config)?;
-        let server =
-            TcpKvServer::bind_with_config(&config.bind_addr, app.use_case.clone(), tcp).await?;
+        let server = TcpKvServer::bind_with_config(
+            &config.bind_addr,
+            DashMapEngine::new(app.use_case.clone()),
+            EngineTarget::Hot,
+            tcp,
+        )
+        .await?;
         let addr = server.local_addr()?.to_string();
         let telemetry = server.telemetry();
         let shutdown = CancellationToken::new();
@@ -153,9 +159,9 @@ fn tcp_config() -> TcpServerConfig {
         idle_timeout: Duration::from_secs(5),
         io_timeout: Duration::from_secs(2),
         shutdown_grace: Duration::from_secs(1),
-        v2_pipeline_max_ops: 64,
-        v2_pipeline_max_bytes: 16 * 1024 * 1024,
-        v2_pipeline_max_duration: Duration::from_millis(1),
+        v1_pipeline_max_ops: 64,
+        v1_pipeline_max_bytes: 16 * 1024 * 1024,
+        v1_pipeline_max_duration: Duration::from_millis(1),
         busy_poll_duration: Duration::ZERO,
         metrics_enabled: true,
         external_telemetry_enabled: false,
@@ -166,7 +172,7 @@ fn tcp_config() -> TcpServerConfig {
 async fn request_limits_reject_invalid_input_and_preserve_connection()
 -> Result<(), Box<dyn std::error::Error>> {
     let server = RunningServer::start(8, 16, 100, tcp_config()).await?;
-    let mut client = KvClient::connect(&server.addr).await?;
+    let mut client = KvClient::connect(&server.addr, EngineTarget::Hot).await?;
 
     assert!(client.get(Bytes::new()).await.is_err());
     assert!(
@@ -175,19 +181,13 @@ async fn request_limits_reject_invalid_input_and_preserve_connection()
                 Bytes::from_static(b"123456789"),
                 Bytes::from_static(b"value"),
                 None,
-                StorageClass::Hot,
             )
             .await
             .is_err()
     );
     assert!(
         client
-            .set(
-                Bytes::from_static(b"valid"),
-                Bytes::from(vec![7; 17]),
-                None,
-                StorageClass::Hot,
-            )
+            .set(Bytes::from_static(b"valid"), Bytes::from(vec![7; 17]), None,)
             .await
             .is_err()
     );
@@ -197,7 +197,6 @@ async fn request_limits_reject_invalid_input_and_preserve_connection()
                 Bytes::from_static(b"valid"),
                 Bytes::from_static(b"value"),
                 Some(101),
-                StorageClass::Hot,
             )
             .await
             .is_err()
@@ -208,7 +207,6 @@ async fn request_limits_reject_invalid_input_and_preserve_connection()
             Bytes::from_static(b"valid"),
             Bytes::from_static(b"value"),
             None,
-            StorageClass::Hot,
         )
         .await?;
     assert_eq!(
@@ -315,7 +313,7 @@ async fn oversized_frame_closes_only_the_offending_connection()
 
     server.wait_for(|stats| stats.protocol_errors == 1).await?;
 
-    let mut healthy_client = KvClient::connect(&server.addr).await?;
+    let mut healthy_client = KvClient::connect(&server.addr, EngineTarget::Hot).await?;
     healthy_client.ping().await?;
     let stats = server.stop().await?;
     assert_eq!(stats.protocol_errors, 1);
@@ -342,7 +340,7 @@ async fn idle_timeout_releases_connection_capacity() -> Result<(), Box<dyn std::
         .await?;
     assert_eq!(released.timeouts, 1);
 
-    let mut next_client = KvClient::connect(&server.addr).await?;
+    let mut next_client = KvClient::connect(&server.addr, EngineTarget::Hot).await?;
     next_client.ping().await?;
     server.stop().await?;
     Ok(())
@@ -357,13 +355,11 @@ async fn bounded_concurrent_clients_keep_data_and_metrics_consistent()
     for worker in 0u8..16 {
         let addr = server.addr.clone();
         workers.push(tokio::spawn(async move {
-            let mut client = KvClient::connect(&addr).await?;
+            let mut client = KvClient::connect(&addr, EngineTarget::Hot).await?;
             for operation in 0u8..32 {
                 let key = Bytes::from(vec![worker, operation]);
                 let value = Bytes::from(vec![operation; 32]);
-                client
-                    .set(key.clone(), value.clone(), None, StorageClass::Hot)
-                    .await?;
+                client.set(key.clone(), value.clone(), None).await?;
                 let observed = client.get(key).await?;
                 if observed.as_ref() != Some(&value) {
                     return Err(ultra_kv::KvError::Protocol(

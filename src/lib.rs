@@ -45,11 +45,11 @@ pub use infrastructure::memory::HotEngine;
 pub use interfaces::dto::engine_messages::{
     BorrowedEngineRequest, EngineErrorCode, EngineRequest, EngineResponse,
 };
-pub use interfaces::dto::messages::{DetailedEngineStats, Request, Response};
+pub use interfaces::dto::messages::DetailedEngineStats;
 pub use interfaces::tcp::{UnifiedGateway, UnifiedGatewayConfig};
 pub use sdk::{
-    EngineClient, EngineClientPool, EngineKvClient, EngineStatsResponse, KvClient, SdkRoutingMode,
-    ShardedEngineKvClient, ShardedKvClient, UltraKvClient, UltraKvClientConfig,
+    EngineClient, EngineClientPool, EngineStatsResponse, KvClient, SdkRoutingMode, ShardedKvClient,
+    UltraKvClient, UltraKvClientConfig,
 };
 pub use shared::engine_target::EngineTarget;
 pub use shared::error::{KvError, KvResult};

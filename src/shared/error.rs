@@ -20,11 +20,11 @@ pub enum KvError {
     Message(String),
     #[error("protocol error: {0}")]
     Protocol(&'static str),
-    #[error("protocol v2 frame has {actual} bytes; at least {minimum} are required")]
+    #[error("protocol v1 frame has {actual} bytes; at least {minimum} are required")]
     ProtocolFrameTooShort { actual: usize, minimum: usize },
     #[error("protocol payload has {actual} bytes; maximum is {maximum}")]
     ProtocolPayloadTooLarge { actual: usize, maximum: usize },
-    #[error("protocol v2 pipeline has {actual} encoded bytes; maximum is {maximum}")]
+    #[error("protocol v1 pipeline has {actual} encoded bytes; maximum is {maximum}")]
     ProtocolPipelineTooLarge { actual: usize, maximum: usize },
     #[error("unsupported protocol version {version}")]
     UnsupportedProtocolVersion { version: u8 },

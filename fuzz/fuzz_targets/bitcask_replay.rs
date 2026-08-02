@@ -19,5 +19,5 @@ fuzz_target!(|data: &[u8]| {
         max_value_bytes: 4_096,
         ..BitcaskOptions::default()
     };
-    let _ = BitcaskDiskRepository::open_with_options(logical_path, options);
+    let _ = BitcaskDiskRepository::open_with_options(&logical_path, options);
 });

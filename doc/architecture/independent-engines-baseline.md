@@ -11,7 +11,7 @@ Machine used by the referenced competitive reports:
 - Intel Core i5-8300H, 4 physical cores, 8 logical CPUs with SMT.
 - Ubuntu 24.04.4 LTS, kernel 7.0.0-28-generic.
 - 16,598,556,672 bytes host RAM and mimalloc.
-- UltraKV Native/Wincode versus RESP-compatible external engines.
+- UltraKV Native v1/Wincode versus RESP-compatible external engines.
 - Dataset 16,384, value 256 bytes, concurrency 1/2/4/8.
 - Warm-up 5 seconds, measurement 10 seconds, two repetitions.
 

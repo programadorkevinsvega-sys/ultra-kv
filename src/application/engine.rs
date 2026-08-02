@@ -188,15 +188,15 @@ mod tests {
 
     use super::EngineValue;
     use crate::infrastructure::protocol::{decode, encode};
-    use crate::interfaces::dto::messages::Response;
+    use crate::interfaces::dto::engine_messages::EngineResponse;
     use crate::shared::packed_hot_value::PackedHotValue;
 
     #[test]
     fn packed_and_bytes_values_have_identical_wire_encoding() {
-        let bytes_response = Response::Value {
+        let bytes_response = EngineResponse::Value {
             value: Some(Bytes::from_static(b"binary\0value").into()),
         };
-        let packed_response = Response::Value {
+        let packed_response = EngineResponse::Value {
             value: Some(EngineValue::from_packed_hot(PackedHotValue::new(
                 b"key",
                 b"binary\0value",
@@ -208,7 +208,8 @@ mod tests {
         let packed_frame = encode(&packed_response).expect("encode packed HOT value");
         assert_eq!(packed_frame, bytes_frame);
 
-        let decoded: Response = decode(packed_frame.as_ref()).expect("decode packed value frame");
+        let decoded: EngineResponse =
+            decode(packed_frame.as_ref()).expect("decode packed value frame");
         assert_eq!(decoded, bytes_response);
     }
 

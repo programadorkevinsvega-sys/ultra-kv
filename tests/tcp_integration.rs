@@ -1,9 +1,10 @@
 use bytes::Bytes;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use ultra_kv::EngineTarget;
+use ultra_kv::application::dashmap_engine::DashMapEngine;
 use ultra_kv::bootstrap::config::ServerConfig;
 use ultra_kv::bootstrap::wiring::build_app;
-use ultra_kv::domain::entities::storage::StorageClass;
 use ultra_kv::interfaces::tcp::TcpKvServer;
 use ultra_kv::sdk::client::KvClient;
 
@@ -50,9 +51,9 @@ async fn set_get_roundtrip_over_tcp() -> Result<(), Box<dyn std::error::Error>> 
         tcp_idle_timeout_ms: 5_000,
         tcp_io_timeout_ms: 5_000,
         shutdown_grace_ms: 5_000,
-        tcp_v2_pipeline_max_ops: 64,
-        tcp_v2_pipeline_max_bytes: 16 * 1024 * 1024,
-        tcp_v2_pipeline_max_micros: 1_000,
+        tcp_v1_pipeline_max_ops: 64,
+        tcp_v1_pipeline_max_bytes: 16 * 1024 * 1024,
+        tcp_v1_pipeline_max_micros: 1_000,
         tcp_busy_poll_micros: 0,
         cache_max_entries: 4096,
         cache_memory_limit_bytes: u64::MAX,
@@ -77,18 +78,22 @@ async fn set_get_roundtrip_over_tcp() -> Result<(), Box<dyn std::error::Error>> 
 
     cleanup_bitcask_artifacts(&cfg.data_path)?;
     let app = build_app(&cfg)?;
-    let server = TcpKvServer::bind(&cfg.bind_addr, app.use_case.clone()).await?;
+    let server = TcpKvServer::bind(
+        &cfg.bind_addr,
+        DashMapEngine::new(app.use_case.clone()),
+        EngineTarget::Hot,
+    )
+    .await?;
     let bind_addr = server.local_addr()?.to_string();
 
     let server_task = tokio::spawn(async move { server.run().await });
 
-    let mut client = KvClient::connect(&bind_addr).await?;
+    let mut client = KvClient::connect(&bind_addr, EngineTarget::Hot).await?;
     client
         .set(
             Bytes::from_static(b"it:key"),
             Bytes::from_static(b"it:value"),
             None,
-            StorageClass::Warm,
         )
         .await?;
 

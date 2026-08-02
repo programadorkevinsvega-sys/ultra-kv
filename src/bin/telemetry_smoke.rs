@@ -2,7 +2,7 @@
 #![cfg_attr(coverage_nightly, allow(unused_features))]
 
 use bytes::Bytes;
-use ultra_kv::domain::entities::storage::StorageClass;
+use ultra_kv::EngineTarget;
 use ultra_kv::sdk::client::KvClient;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:6380";
@@ -46,17 +46,12 @@ async fn run_smoke(
     let key = Bytes::from(format!("telemetry-smoke-{key_suffix}"));
     let value = Bytes::from_static(PRIVATE_VALUE);
 
-    let mut client = KvClient::connect(addr).await?;
+    let mut client = KvClient::connect(addr, EngineTarget::Hot).await?;
     client.ping().await?;
-    client
-        .set(key.clone(), value.clone(), None, StorageClass::Warm)
-        .await?;
+    client.set(key.clone(), value.clone(), None).await?;
     if client.get(key.clone()).await?.as_ref() != Some(&value) {
         return Err("telemetry smoke GET returned an unexpected value".into());
     }
-    client
-        .set_policy(key.clone(), StorageClass::Persistent)
-        .await?;
     let _stats = client.stats().await?;
     if !client.del(key).await? {
         return Err("telemetry smoke DELETE did not find the inserted key".into());
@@ -72,9 +67,10 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
     use tokio_util::codec::{Framed, LengthDelimitedCodec};
-    use ultra_kv::domain::entities::storage::StorageClass;
-    use ultra_kv::infrastructure::protocol::{decode, encode};
-    use ultra_kv::interfaces::dto::messages::{Request, Response};
+    use ultra_kv::infrastructure::protocol::{
+        decode, decode_v1_envelope, encode, encode_v1_envelope,
+    };
+    use ultra_kv::{EngineErrorCode, EngineRequest, EngineResponse};
 
     use super::{
         DEFAULT_ADDR, DEFAULT_KEY_SUFFIX, PRIVATE_VALUE, SmokeConfig, run_from_args, run_smoke,
@@ -102,8 +98,8 @@ mod tests {
 
         assert!(SmokeConfig::from_args(["a", "b", "c"].into_iter().map(str::to_string)).is_err());
 
-        let (response, terminal) = scripted_response(ScriptMode::Success, 0, Request::Stats);
-        assert!(matches!(response, Response::Error { .. }));
+        let (response, terminal) = scripted_response(ScriptMode::Success, 0, EngineRequest::Stats);
+        assert!(matches!(response, EngineResponse::Error { .. }));
         assert!(terminal);
     }
 
@@ -157,7 +153,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         assert!(run_smoke("127.0.0.1:1", "failure").await.is_err());
 
-        for stage in 0..=5 {
+        for stage in 0..=4 {
             let (addr, server) = scripted_server(ScriptMode::FailAt(stage)).await?;
             assert!(
                 run_smoke(addr.as_str(), "failure").await.is_err(),
@@ -185,9 +181,20 @@ mod tests {
             let mut stage = 0usize;
 
             while let Some(frame) = framed.next().await {
-                let request = decode::<Request>(frame?.as_ref())?;
+                let frame = frame?;
+                let envelope = decode_v1_envelope(frame.as_ref())?;
+                let request = decode::<EngineRequest>(envelope.payload)?;
                 let (response, terminal) = scripted_response(mode, stage, request);
-                framed.send(encode(&response)?).await?;
+                let payload = encode(&response)?;
+                let mut response_frame = bytes::BytesMut::new();
+                encode_v1_envelope(
+                    envelope.target,
+                    envelope.request_id,
+                    0,
+                    payload.as_ref(),
+                    &mut response_frame,
+                )?;
+                framed.send(response_frame.freeze()).await?;
                 if terminal {
                     break;
                 }
@@ -198,7 +205,11 @@ mod tests {
         Ok((addr, task))
     }
 
-    fn scripted_response(mode: ScriptMode, stage: usize, request: Request) -> (Response, bool) {
+    fn scripted_response(
+        mode: ScriptMode,
+        stage: usize,
+        request: EngineRequest,
+    ) -> (EngineResponse, bool) {
         let expected_key = format!(
             "telemetry-smoke-{}",
             match mode {
@@ -210,26 +221,26 @@ mod tests {
         );
         if matches!(mode, ScriptMode::FailAt(failing_stage) if stage == failing_stage) {
             return (
-                Response::Error {
+                EngineResponse::Error {
+                    code: EngineErrorCode::ENGINE_UNAVAILABLE,
                     message: format!("injected telemetry smoke failure at stage {stage}"),
                 },
                 true,
             );
         }
         match (stage, request) {
-            (0, Request::Ping) => (Response::Pong, false),
+            (0, EngineRequest::Ping) => (EngineResponse::Pong, false),
             (
                 1,
-                Request::Set {
+                EngineRequest::Set {
                     key,
                     value,
                     ttl_ms: None,
-                    class: StorageClass::Warm,
                 },
             ) if key.as_ref() == expected_key.as_bytes() && value.as_ref() == PRIVATE_VALUE => {
-                (Response::Ack, false)
+                (EngineResponse::Ack, false)
             }
-            (2, Request::Get { key }) if key.as_ref() == expected_key.as_bytes() => {
+            (2, EngineRequest::Get { key }) if key.as_ref() == expected_key.as_bytes() => {
                 let value = match mode {
                     ScriptMode::UnexpectedGet => Bytes::from_static(b"wrong"),
                     ScriptMode::Success | ScriptMode::MissingDelete | ScriptMode::FailAt(_) => {
@@ -237,39 +248,29 @@ mod tests {
                     }
                 };
                 (
-                    Response::Value {
+                    EngineResponse::Value {
                         value: Some(value.into()),
                     },
                     matches!(mode, ScriptMode::UnexpectedGet),
                 )
             }
-            (
-                3,
-                Request::SetPolicy {
-                    key,
-                    class: StorageClass::Persistent,
-                },
-            ) if key.as_ref() == expected_key.as_bytes() => (Response::Ack, false),
-            (4, Request::Stats) => (
-                Response::Stats {
+            (3, EngineRequest::Stats) => (
+                EngineResponse::Stats {
                     hits: 1,
                     misses: 0,
-                    evictions: 0,
-                    promotions: 0,
-                    disk_reads: 0,
-                    disk_writes: 1,
                     items: 1,
                 },
                 false,
             ),
-            (5, Request::Del { key }) if key.as_ref() == expected_key.as_bytes() => (
-                Response::Deleted {
+            (4, EngineRequest::Del { key }) if key.as_ref() == expected_key.as_bytes() => (
+                EngineResponse::Deleted {
                     existed: !matches!(mode, ScriptMode::MissingDelete),
                 },
                 true,
             ),
             _ => (
-                Response::Error {
+                EngineResponse::Error {
+                    code: EngineErrorCode::INVALID_REQUEST,
                     message: "unexpected synthetic request sequence".to_string(),
                 },
                 true,

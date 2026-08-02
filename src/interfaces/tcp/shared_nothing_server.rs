@@ -27,13 +27,13 @@ use crate::domain::ports::local_ram_engine::{
     LocalRamEngine, LocalRamEngineConfig, LocalRamEngineStats, LocalRamMemoryUsage,
 };
 use crate::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, PROTOCOL_ENVELOPE_RESERVE_BYTES, decode, decode_v2_envelope,
-    encode_into, encode_v2_envelope,
+    MAX_PROTOCOL_FRAME_BYTES, PROTOCOL_ENVELOPE_RESERVE_BYTES, decode, decode_v1_envelope,
+    encode_into, encode_v1_envelope,
 };
 use crate::interfaces::dto::engine_messages::{
     BorrowedEngineRequest, EngineErrorCode, EngineResponse, engine_error_response,
 };
-use crate::interfaces::dto::messages::{BorrowedRequest, DetailedEngineStats, Response};
+use crate::interfaces::dto::messages::DetailedEngineStats;
 use crate::interfaces::tcp::server::{TCP_OPERATIONS, TCP_REQUEST_DURATION_BUCKETS_SECONDS};
 use crate::shared::capacity::{detect_memory_capacity, parse_byte_size, parse_memory_limit};
 use crate::shared::engine_target::EngineTarget;
@@ -45,32 +45,12 @@ pub const MAX_SHARED_NOTHING_SHARDS: usize = 64;
 const FAILURE_TIMEOUT: usize = 1;
 const FAILURE_IO: usize = 2;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SharedNothingProtocolMode {
-    #[default]
-    LegacyV1,
-    TargetedV2,
-}
-
-impl SharedNothingProtocolMode {
-    fn parse(value: &str) -> KvResult<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "v1" | "legacy_v1" => Ok(Self::LegacyV1),
-            "v2" | "targeted_v2" => Ok(Self::TargetedV2),
-            _ => Err(KvError::InvalidConfig(
-                "ULTRA_KV_SHARED_NOTHING_PROTOCOL must be v1 or v2",
-            )),
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct SharedNothingConnectionConfig {
     max_frame_bytes: usize,
     idle_timeout: Duration,
     io_timeout: Duration,
     external_telemetry_enabled: bool,
-    protocol_mode: SharedNothingProtocolMode,
     shard: usize,
     shard_count: usize,
 }
@@ -244,7 +224,6 @@ pub struct SharedNothingServerConfig {
     pub shutdown_grace: Duration,
     pub metrics_enabled: bool,
     pub external_telemetry_enabled: bool,
-    pub protocol_mode: SharedNothingProtocolMode,
 }
 
 impl SharedNothingServerConfig {
@@ -287,7 +266,6 @@ impl SharedNothingServerConfig {
             shutdown_grace: Duration::from_millis(required_u64("ULTRA_KV_SHUTDOWN_GRACE_MS")?),
             metrics_enabled: optional_bool("ULTRA_KV_METRICS_ENABLED", false)?,
             external_telemetry_enabled: optional_bool("ULTRA_KV_OTEL_ENABLED", false)?,
-            protocol_mode: optional_protocol_mode()?,
         };
         config.validate()
     }
@@ -543,7 +521,7 @@ where
             max_connections = config.max_connections_per_shard,
             metrics_enabled = config.metrics_enabled,
             external_telemetry_enabled = config.external_telemetry_enabled,
-            protocol_mode = ?config.protocol_mode,
+            protocol = "native_v1",
             "shared-nothing shard listening"
         );
 
@@ -556,7 +534,6 @@ where
             idle_timeout: config.idle_timeout,
             io_timeout: config.io_timeout,
             external_telemetry_enabled: config.external_telemetry_enabled,
-            protocol_mode: config.protocol_mode,
             shard,
             shard_count,
         };
@@ -665,93 +642,19 @@ where
         if let Some(otel) = otel.as_ref() {
             otel.received(frame.len());
         }
-        if config.protocol_mode == SharedNothingProtocolMode::TargetedV2 {
-            let mut buffers = SharedTargetedBuffers {
-                payload: &mut out_buffer,
-                envelope: &mut envelope_buffer,
-            };
-            process_targeted_frame(
-                &mut framed,
-                &state,
-                config,
-                otel.as_ref(),
-                frame.as_ref(),
-                &mut buffers,
-            )
-            .await?;
-            continue;
-        }
-        let request = match decode::<BorrowedRequest<'_>>(frame.as_ref()) {
-            Ok(request) => request,
-            Err(error) => {
-                if let Some(otel) = otel.as_ref() {
-                    otel.failure(0);
-                }
-                warn!(error = %error, "invalid shared-nothing protocol payload");
-                let sent = send_response(
-                    &mut framed,
-                    &mut out_buffer,
-                    Response::Error {
-                        message: "invalid protocol payload".to_string(),
-                    },
-                    config.io_timeout,
-                )
-                .await?;
-                if let Some(otel) = otel.as_ref() {
-                    otel.sent(sent);
-                }
-                continue;
-            }
+        let mut buffers = SharedTargetedBuffers {
+            payload: &mut out_buffer,
+            envelope: &mut envelope_buffer,
         };
-        let operation_index = operation_index(&request);
-        let operation = TCP_OPERATIONS[operation_index];
-        let request_started = otel.as_ref().map(|_| Instant::now());
-        let span = config.external_telemetry_enabled.then(|| {
-            info_span!(
-                "shared_nothing.request",
-                operation,
-                result = tracing::field::Empty
-            )
-        });
-        let response = if let Some(span) = span.as_ref() {
-            async {
-                execute_request(
-                    &mut *state.borrow_mut(),
-                    request,
-                    config.shard,
-                    config.shard_count,
-                )
-            }
-            .instrument(span.clone())
-            .await
-        } else {
-            execute_request(
-                &mut *state.borrow_mut(),
-                request,
-                config.shard,
-                config.shard_count,
-            )
-        };
-        if let Some(otel) = otel.as_ref() {
-            otel.observe_memory(state.borrow().memory_usage());
-        }
-        let response_failed = matches!(response, Response::Error { .. });
-        let send_result =
-            send_response(&mut framed, &mut out_buffer, response, config.io_timeout).await;
-        if let Some(otel) = otel.as_ref() {
-            match &send_result {
-                Ok(bytes) => otel.sent(*bytes),
-                Err(error) => otel.failure(response_failure_kind(error)),
-            }
-        }
-        let failed = response_failed || send_result.is_err();
-        if let Some(span) = span {
-            span.record("result", if failed { "error" } else { "success" });
-        }
-        if let (Some(otel), Some(started)) = (otel.as_ref(), request_started) {
-            otel.observe(operation_index, started.elapsed(), failed);
-        }
-        send_result?;
+        process_targeted_frame(
+            &mut framed,
+            &state,
+            config,
+            otel.as_ref(),
+            frame.as_ref(),
+            &mut buffers,
+        )
+        .await?;
     }
 }
 
@@ -771,13 +674,13 @@ async fn process_targeted_frame<E>(
 where
     E: LocalRamEngine + 'static,
 {
-    let envelope = match decode_v2_envelope(frame) {
+    let envelope = match decode_v1_envelope(frame) {
         Ok(envelope) => envelope,
         Err(error) => {
             if let Some(otel) = otel {
                 otel.failure(0);
             }
-            warn!(error = %error, "invalid shared-nothing v2 envelope");
+            warn!(error = %error, "invalid shared-nothing v1 envelope");
             return Err(io::Error::new(io::ErrorKind::InvalidData, error));
         }
     };
@@ -811,7 +714,7 @@ where
             if let Some(otel) = otel {
                 otel.failure(0);
             }
-            warn!(error = %error, "invalid shared-nothing v2 payload");
+            warn!(error = %error, "invalid shared-nothing v1 payload");
             let bytes = send_targeted_response(
                 framed,
                 buffers.payload,
@@ -901,54 +804,6 @@ fn response_failure_kind(error: &io::Error) -> usize {
     }
 }
 
-fn execute_request(
-    engine: &mut impl LocalRamEngine,
-    request: BorrowedRequest<'_>,
-    shard: usize,
-    shard_count: usize,
-) -> Response {
-    if request_key(&request)
-        .is_some_and(|key| stable_shard_index(key, shard_count).is_none_or(|owner| owner != shard))
-    {
-        return error_response(KvError::InvalidRequest(
-            "key does not belong to this shared-nothing shard",
-        ));
-    }
-    match request {
-        BorrowedRequest::Ping => Response::Pong,
-        BorrowedRequest::Get { key } => match engine.get(key, now_ms()) {
-            Ok(value) => Response::Value {
-                value: value.map(Into::into),
-            },
-            Err(error) => error_response(error),
-        },
-        BorrowedRequest::Set {
-            key,
-            value,
-            ttl_ms,
-            class,
-        } => match engine.set(key, value, ttl_ms, class, now_ms()) {
-            Ok(()) => Response::Ack,
-            Err(error) => error_response(error),
-        },
-        BorrowedRequest::Del { key } => match engine.delete(key, now_ms()) {
-            Ok(existed) => Response::Deleted { existed },
-            Err(error) => error_response(error),
-        },
-        BorrowedRequest::SetPolicy { key, class } => {
-            match engine.set_policy(key, class, now_ms()) {
-                Ok(true) => Response::Ack,
-                Ok(false) => Response::Error {
-                    message: "key not found".to_string(),
-                },
-                Err(error) => error_response(error),
-            }
-        }
-        BorrowedRequest::Stats => stats_response(engine.stats(now_ms())),
-        BorrowedRequest::DetailedStats => detailed_stats_response(engine.stats(now_ms())),
-    }
-}
-
 fn execute_engine_request(
     engine: &mut impl LocalRamEngine,
     request: BorrowedEngineRequest<'_>,
@@ -1000,16 +855,6 @@ fn execute_engine_request(
     }
 }
 
-fn request_key<'a>(request: &'a BorrowedRequest<'a>) -> Option<&'a [u8]> {
-    match request {
-        BorrowedRequest::Get { key }
-        | BorrowedRequest::Del { key }
-        | BorrowedRequest::SetPolicy { key, .. } => Some(key),
-        BorrowedRequest::Set { key, .. } => Some(key),
-        BorrowedRequest::Ping | BorrowedRequest::Stats | BorrowedRequest::DetailedStats => None,
-    }
-}
-
 fn engine_request_key<'a>(request: &'a BorrowedEngineRequest<'a>) -> Option<&'a [u8]> {
     match request {
         BorrowedEngineRequest::Get { key }
@@ -1022,24 +867,6 @@ fn engine_request_key<'a>(request: &'a BorrowedEngineRequest<'a>) -> Option<&'a 
     }
 }
 
-fn stats_response(stats: LocalRamEngineStats) -> Response {
-    Response::Stats {
-        hits: stats.hits,
-        misses: stats.misses,
-        evictions: 0,
-        promotions: 0,
-        disk_reads: 0,
-        disk_writes: 0,
-        items: stats.items,
-    }
-}
-
-fn detailed_stats_response(stats: LocalRamEngineStats) -> Response {
-    Response::DetailedStats {
-        stats: detailed_stats(stats),
-    }
-}
-
 fn detailed_stats(stats: LocalRamEngineStats) -> DetailedEngineStats {
     DetailedEngineStats {
         hits: stats.hits,
@@ -1048,32 +875,6 @@ fn detailed_stats(stats: LocalRamEngineStats) -> DetailedEngineStats {
         cache_items: stats.items,
         items: stats.items,
         ..DetailedEngineStats::default()
-    }
-}
-
-fn error_response(error: KvError) -> Response {
-    let message = match &error {
-        KvError::InvalidRequest(message) => format!("invalid request: {message}"),
-        KvError::CacheCapacityExhausted { .. } | KvError::CacheMemoryCapacityExhausted { .. } => {
-            error.to_string()
-        }
-        _ => {
-            error!(error = %error, "shared-nothing request execution failed");
-            "request failed".to_string()
-        }
-    };
-    Response::Error { message }
-}
-
-fn operation_index(request: &BorrowedRequest<'_>) -> usize {
-    match request {
-        BorrowedRequest::Ping => 0,
-        BorrowedRequest::Get { .. } => 1,
-        BorrowedRequest::Set { .. } => 2,
-        BorrowedRequest::Del { .. } => 3,
-        BorrowedRequest::SetPolicy { .. } => 5,
-        BorrowedRequest::Stats => 6,
-        BorrowedRequest::DetailedStats => 7,
     }
 }
 
@@ -1089,21 +890,6 @@ fn engine_operation_index(request: &BorrowedEngineRequest<'_>) -> usize {
     }
 }
 
-async fn send_response(
-    framed: &mut Framed<TcpStream, LengthDelimitedCodec>,
-    out_buffer: &mut BytesMut,
-    response: Response,
-    io_timeout: Duration,
-) -> io::Result<usize> {
-    encode_into(&response, out_buffer).map_err(io::Error::other)?;
-    let encoded = out_buffer.split().freeze();
-    let encoded_bytes = encoded.len();
-    timeout(io_timeout, framed.send(encoded))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "response write timed out"))??;
-    Ok(encoded_bytes)
-}
-
 async fn send_targeted_response(
     framed: &mut Framed<TcpStream, LengthDelimitedCodec>,
     payload_buffer: &mut BytesMut,
@@ -1114,7 +900,7 @@ async fn send_targeted_response(
     io_timeout: Duration,
 ) -> io::Result<usize> {
     encode_into(&response, payload_buffer).map_err(io::Error::other)?;
-    encode_v2_envelope(
+    encode_v1_envelope(
         target,
         request_id,
         0,
@@ -1220,16 +1006,6 @@ fn optional_bool(name: &'static str, default: bool) -> KvResult<bool> {
     }
 }
 
-fn optional_protocol_mode() -> KvResult<SharedNothingProtocolMode> {
-    match env::var("ULTRA_KV_SHARED_NOTHING_PROTOCOL") {
-        Ok(value) => SharedNothingProtocolMode::parse(&value),
-        Err(env::VarError::NotPresent) => Ok(SharedNothingProtocolMode::LegacyV1),
-        Err(env::VarError::NotUnicode(_)) => {
-            Err(KvError::InvalidConfig("ULTRA_KV_SHARED_NOTHING_PROTOCOL"))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
@@ -1238,21 +1014,16 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        SharedNothingOtelMetrics, SharedNothingProtocolMode, SharedNothingServer,
-        SharedNothingServerConfig, TCP_OPERATIONS, detailed_stats_response, engine_error_response,
-        engine_operation_index, engine_request_key, error_response, execute_engine_request,
-        execute_request, operation_index, request_key, response_failure_kind, stats_response,
+        SharedNothingOtelMetrics, SharedNothingServer, SharedNothingServerConfig, TCP_OPERATIONS,
+        engine_error_response, engine_operation_index, engine_request_key, execute_engine_request,
+        response_failure_kind,
     };
-    use crate::domain::entities::storage::StorageClass;
-    use crate::domain::ports::local_ram_engine::{
-        LocalRamEngineConfig, LocalRamEngineStats, LocalRamMemoryUsage,
-    };
+    use crate::domain::ports::local_ram_engine::{LocalRamEngineConfig, LocalRamMemoryUsage};
     use crate::infrastructure::memory::SharedNothingEngine;
     use crate::infrastructure::protocol::MAX_PROTOCOL_FRAME_BYTES;
     use crate::interfaces::dto::engine_messages::{
         BorrowedEngineRequest, EngineErrorCode, EngineResponse,
     };
-    use crate::interfaces::dto::messages::{BorrowedRequest, Response};
     use crate::shared::error::KvError;
     use crate::shared::sharding::stable_shard_index;
 
@@ -1271,7 +1042,6 @@ mod tests {
             shutdown_grace: Duration::from_secs(1),
             metrics_enabled: true,
             external_telemetry_enabled: false,
-            protocol_mode: SharedNothingProtocolMode::LegacyV1,
         }
     }
 
@@ -1285,140 +1055,6 @@ mod tests {
             metrics_enabled: true,
         })
         .expect("valid engine")
-    }
-
-    #[test]
-    fn request_dispatch_covers_every_protocol_operation() {
-        let mut engine = engine();
-        assert_eq!(
-            execute_request(&mut engine, BorrowedRequest::Ping, 0, 1),
-            Response::Pong
-        );
-        assert_eq!(
-            execute_request(
-                &mut engine,
-                BorrowedRequest::Set {
-                    key: b"key",
-                    value: b"value",
-                    ttl_ms: None,
-                    class: StorageClass::Hot,
-                },
-                0,
-                1,
-            ),
-            Response::Ack
-        );
-        assert!(matches!(
-            execute_request(&mut engine, BorrowedRequest::Get { key: b"key" }, 0, 1),
-            Response::Value { value: Some(_) }
-        ));
-        assert_eq!(
-            execute_request(
-                &mut engine,
-                BorrowedRequest::SetPolicy {
-                    key: b"key",
-                    class: StorageClass::Hot,
-                },
-                0,
-                1,
-            ),
-            Response::Ack
-        );
-        assert_eq!(
-            execute_request(&mut engine, BorrowedRequest::Del { key: b"key" }, 0, 1),
-            Response::Deleted { existed: true }
-        );
-        assert!(matches!(
-            execute_request(&mut engine, BorrowedRequest::Stats, 0, 1),
-            Response::Stats { .. }
-        ));
-        assert!(matches!(
-            execute_request(&mut engine, BorrowedRequest::DetailedStats, 0, 1),
-            Response::DetailedStats { .. }
-        ));
-        assert!(matches!(
-            execute_request(
-                &mut engine,
-                BorrowedRequest::SetPolicy {
-                    key: b"missing",
-                    class: StorageClass::Hot,
-                },
-                0,
-                1,
-            ),
-            Response::Error { .. }
-        ));
-
-        let operations = [
-            BorrowedRequest::Ping,
-            BorrowedRequest::Get { key: b"k" },
-            BorrowedRequest::Set {
-                key: b"k",
-                value: b"v",
-                ttl_ms: None,
-                class: StorageClass::Hot,
-            },
-            BorrowedRequest::Del { key: b"k" },
-            BorrowedRequest::SetPolicy {
-                key: b"k",
-                class: StorageClass::Hot,
-            },
-            BorrowedRequest::Stats,
-            BorrowedRequest::DetailedStats,
-        ];
-        assert_eq!(
-            operations.iter().map(operation_index).collect::<Vec<_>>(),
-            vec![0, 1, 2, 3, 5, 6, 7]
-        );
-        let otel = SharedNothingOtelMetrics::new();
-        for operation in 0..TCP_OPERATIONS.len() {
-            otel.observe(operation, Duration::from_nanos(1), operation % 2 == 0);
-        }
-        otel.connection_accepted();
-        otel.connection_rejected();
-        otel.connection_completed();
-        otel.connection_accepted();
-        otel.connections_cancelled(1);
-        for kind in 0..3 {
-            otel.failure(kind);
-        }
-        otel.received(1);
-        otel.sent(1);
-        otel.observe_memory(LocalRamMemoryUsage {
-            resident_bytes: 1,
-            limit_bytes: 2,
-        });
-        assert_eq!(
-            response_failure_kind(&std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "timeout fixture"
-            )),
-            1
-        );
-        assert_eq!(
-            response_failure_kind(&std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "I/O fixture"
-            )),
-            2
-        );
-
-        let mismatched = (0_u64..)
-            .map(|value| value.to_string())
-            .find(|key| stable_shard_index(key.as_bytes(), 2) == Some(1))
-            .expect("key for shard one");
-        assert!(matches!(
-            execute_request(
-                &mut engine,
-                BorrowedRequest::Get {
-                    key: mismatched.as_bytes(),
-                },
-                0,
-                2,
-            ),
-            Response::Error { message } if message.contains("does not belong")
-        ));
-        assert_eq!(request_key(&BorrowedRequest::Ping), None);
     }
 
     #[test]
@@ -1534,20 +1170,43 @@ mod tests {
                 EngineResponse::Error { code, .. } if code == expected
             ));
         }
+
+        let otel = SharedNothingOtelMetrics::new();
+        for operation in 0..TCP_OPERATIONS.len() {
+            otel.observe(operation, Duration::from_nanos(1), operation % 2 == 0);
+        }
+        otel.connection_accepted();
+        otel.connection_rejected();
+        otel.connection_completed();
+        otel.connection_accepted();
+        otel.connections_cancelled(1);
+        for kind in 0..3 {
+            otel.failure(kind);
+        }
+        otel.received(1);
+        otel.sent(1);
+        otel.observe_memory(LocalRamMemoryUsage {
+            resident_bytes: 1,
+            limit_bytes: 2,
+        });
+        assert_eq!(
+            response_failure_kind(&std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "timeout fixture"
+            )),
+            1
+        );
+        assert_eq!(
+            response_failure_kind(&std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "I/O fixture"
+            )),
+            2
+        );
     }
 
     #[test]
     fn config_and_error_mapping_fail_closed_at_every_boundary() {
-        assert_eq!(
-            SharedNothingProtocolMode::parse("v1").expect("v1"),
-            SharedNothingProtocolMode::LegacyV1
-        );
-        assert_eq!(
-            SharedNothingProtocolMode::parse(" TARGETED_V2 ").expect("v2"),
-            SharedNothingProtocolMode::TargetedV2
-        );
-        assert!(SharedNothingProtocolMode::parse("auto").is_err());
-
         let endpoint = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let mut candidate = config(endpoint);
         candidate.endpoints.push(endpoint);
@@ -1606,45 +1265,6 @@ mod tests {
         ] {
             assert!(candidate.validate().is_err());
         }
-
-        assert!(matches!(
-            error_response(KvError::InvalidRequest("fixture")),
-            Response::Error { message } if message.contains("invalid request")
-        ));
-        assert!(matches!(
-            error_response(KvError::CacheCapacityExhausted { max_entries: 1 }),
-            Response::Error { message } if message.contains("capacity")
-        ));
-        assert!(matches!(
-            error_response(KvError::CacheMemoryCapacityExhausted { max_bytes: 1 }),
-            Response::Error { message } if message.contains("memory budget")
-        ));
-        assert!(matches!(
-            error_response(KvError::Closed),
-            Response::Error { message } if message == "request failed"
-        ));
-
-        let stats = LocalRamEngineStats {
-            hits: 1,
-            misses: 2,
-            ttl_sweep_removals: 3,
-            resident_bytes: 400,
-            memory_limit_bytes: 800,
-            items: 4,
-        };
-        assert!(matches!(
-            stats_response(stats),
-            Response::Stats {
-                hits: 1,
-                misses: 2,
-                items: 4,
-                ..
-            }
-        ));
-        assert!(matches!(
-            detailed_stats_response(stats),
-            Response::DetailedStats { stats } if stats.ttl_sweep_removals == 3
-        ));
     }
 
     #[test]

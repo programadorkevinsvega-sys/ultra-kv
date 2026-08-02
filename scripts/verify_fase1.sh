@@ -31,8 +31,8 @@ rg -n "// ORDEN:" src/shared/atomic.rs >/dev/null
 run_step "[fase1] protocolo binario borrowing y limites" '
 rg -n "LengthDelimitedCodec" src/interfaces/tcp/server.rs src/sdk/client.rs >/dev/null
 rg -n "pub fn decode<'\''buf" src/infrastructure/protocol/bincode_codec.rs >/dev/null
-rg -n "BorrowedRequest<'\''buf>|BorrowedRequest<'\''_>" \
-  src/interfaces/dto/messages.rs src/interfaces/tcp/server.rs >/dev/null
+rg -n "BorrowedEngineRequest<'\''buf>|BorrowedEngineRequest<'\''_>" \
+  src/interfaces/dto/engine_messages.rs src/interfaces/tcp/server.rs >/dev/null
 rg -n "MAX_PROTOCOL_FRAME_BYTES|PROTOCOL_ENVELOPE_RESERVE_BYTES" \
   src/infrastructure/protocol/bincode_codec.rs >/dev/null
 rg -n "validate_key|validate_value|validate_ttl" \

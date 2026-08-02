@@ -2,48 +2,35 @@ use std::collections::HashSet;
 
 use bytes::Bytes;
 
-use crate::domain::entities::storage::StorageClass;
 use crate::interfaces::dto::messages::DetailedEngineStats;
 use crate::sdk::client::{EngineStatsResponse, KvClient};
+use crate::shared::engine_target::EngineTarget;
 use crate::shared::error::{KvError, KvResult};
 use crate::shared::sharding::stable_shard_index;
 
+/// Protocol-v1 client for an owner-thread engine exposed through one endpoint
+/// per shard.
 pub struct ShardedKvClient {
     clients: Vec<KvClient>,
+    target: EngineTarget,
 }
 
 impl ShardedKvClient {
-    pub async fn connect<I, S>(endpoints: I) -> KvResult<Self>
+    pub async fn connect<I, S>(endpoints: I, target: EngineTarget) -> KvResult<Self>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let endpoints = endpoints
-            .into_iter()
-            .map(|endpoint| endpoint.as_ref().to_string())
-            .collect::<Vec<_>>();
-        if endpoints.is_empty() {
-            return Err(KvError::InvalidConfig(
-                "shared-nothing client requires at least one endpoint",
-            ));
-        }
-        if endpoints.iter().any(|endpoint| endpoint.trim().is_empty()) {
-            return Err(KvError::InvalidConfig(
-                "shared-nothing client endpoints must not be empty",
-            ));
-        }
-        let unique = endpoints.iter().collect::<HashSet<_>>();
-        if unique.len() != endpoints.len() {
-            return Err(KvError::InvalidConfig(
-                "shared-nothing client endpoints must be unique",
-            ));
-        }
-
+        let endpoints = validate_endpoints(endpoints)?;
         let mut clients = Vec::with_capacity(endpoints.len());
         for endpoint in endpoints {
-            clients.push(KvClient::connect(&endpoint).await?);
+            clients.push(KvClient::connect(&endpoint, target).await?);
         }
-        Ok(Self { clients })
+        Ok(Self { clients, target })
+    }
+
+    pub fn target(&self) -> EngineTarget {
+        self.target
     }
 
     pub fn shard_count(&self) -> usize {
@@ -61,17 +48,8 @@ impl ShardedKvClient {
         Ok(())
     }
 
-    pub async fn set(
-        &mut self,
-        key: Bytes,
-        value: Bytes,
-        ttl_ms: Option<u64>,
-        class: StorageClass,
-    ) -> KvResult<()> {
-        require_hot(class)?;
-        self.client_for_key(&key)?
-            .set(key, value, ttl_ms, class)
-            .await
+    pub async fn set(&mut self, key: Bytes, value: Bytes, ttl_ms: Option<u64>) -> KvResult<()> {
+        self.client_for_key(&key)?.set(key, value, ttl_ms).await
     }
 
     pub async fn get(&mut self, key: Bytes) -> KvResult<Option<Bytes>> {
@@ -82,9 +60,8 @@ impl ShardedKvClient {
         self.client_for_key(&key)?.del(key).await
     }
 
-    pub async fn set_policy(&mut self, key: Bytes, class: StorageClass) -> KvResult<()> {
-        require_hot(class)?;
-        self.client_for_key(&key)?.set_policy(key, class).await
+    pub async fn exists(&mut self, key: Bytes) -> KvResult<bool> {
+        self.client_for_key(&key)?.exists(key).await
     }
 
     pub async fn stats(&mut self) -> KvResult<EngineStatsResponse> {
@@ -93,10 +70,6 @@ impl ShardedKvClient {
             let stats = client.stats().await?;
             aggregate.hits = aggregate.hits.saturating_add(stats.hits);
             aggregate.misses = aggregate.misses.saturating_add(stats.misses);
-            aggregate.evictions = aggregate.evictions.saturating_add(stats.evictions);
-            aggregate.promotions = aggregate.promotions.saturating_add(stats.promotions);
-            aggregate.disk_reads = aggregate.disk_reads.saturating_add(stats.disk_reads);
-            aggregate.disk_writes = aggregate.disk_writes.saturating_add(stats.disk_writes);
             aggregate.items = aggregate.items.saturating_add(stats.items);
         }
         Ok(aggregate)
@@ -112,19 +85,10 @@ impl ShardedKvClient {
 
     fn client_for_key(&mut self, key: &[u8]) -> KvResult<&mut KvClient> {
         let index = stable_shard_index(key, self.clients.len()).ok_or(KvError::InvalidConfig(
-            "shared-nothing client has no shard endpoints",
+            "targeted sharded client has no endpoints",
         ))?;
         Ok(&mut self.clients[index])
     }
-}
-
-fn require_hot(class: StorageClass) -> KvResult<()> {
-    if class == StorageClass::Hot {
-        return Ok(());
-    }
-    Err(KvError::InvalidRequest(
-        "shared-nothing RAM engine supports only HOT records",
-    ))
 }
 
 pub(crate) fn accumulate_detailed_stats(
@@ -205,24 +169,50 @@ pub(crate) fn accumulate_detailed_stats(
     aggregate.items = aggregate.items.saturating_add(value.items);
 }
 
+fn validate_endpoints<I, S>(endpoints: I) -> KvResult<Vec<String>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let endpoints = endpoints
+        .into_iter()
+        .map(|endpoint| endpoint.as_ref().to_string())
+        .collect::<Vec<_>>();
+    if endpoints.is_empty() {
+        return Err(KvError::InvalidConfig(
+            "targeted sharded client requires at least one endpoint",
+        ));
+    }
+    if endpoints.iter().any(|endpoint| endpoint.trim().is_empty()) {
+        return Err(KvError::InvalidConfig(
+            "targeted sharded client endpoints must not be empty",
+        ));
+    }
+    let unique = endpoints.iter().collect::<HashSet<_>>();
+    if unique.len() != endpoints.len() {
+        return Err(KvError::InvalidConfig(
+            "targeted sharded client endpoints must be unique",
+        ));
+    }
+    Ok(endpoints)
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
 
-    use super::{accumulate_detailed_stats, require_hot};
-    use crate::domain::entities::storage::StorageClass;
+    use super::{accumulate_detailed_stats, validate_endpoints};
     use crate::interfaces::dto::messages::DetailedEngineStats;
 
     #[test]
-    fn capabilities_reject_every_non_hot_storage_class() {
-        assert!(require_hot(StorageClass::Hot).is_ok());
-        for class in [
-            StorageClass::Warm,
-            StorageClass::Cold,
-            StorageClass::Persistent,
-        ] {
-            assert!(require_hot(class).is_err());
-        }
+    fn endpoint_validation_rejects_empty_blank_and_duplicate_sets() {
+        assert!(validate_endpoints(Vec::<String>::new()).is_err());
+        assert!(validate_endpoints([""]).is_err());
+        assert!(validate_endpoints(["127.0.0.1:1", "127.0.0.1:1"]).is_err());
+        assert_eq!(
+            validate_endpoints(["127.0.0.1:1", "127.0.0.1:2"]).expect("valid endpoints"),
+            ["127.0.0.1:1", "127.0.0.1:2"]
+        );
     }
 
     #[test]

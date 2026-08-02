@@ -13,7 +13,7 @@ use ultra_kv::domain::ports::cache_repository::{CacheLookup, CacheRepository};
 use ultra_kv::domain::ports::local_ram_engine::LocalRamEngineConfig;
 use ultra_kv::infrastructure::disk::{AlignedBufferPool, DirectIoConfig, DirectIoFallbackPolicy};
 use ultra_kv::infrastructure::memory::{DashMapCacheRepository, HotEngine};
-use ultra_kv::infrastructure::protocol::{decode_v2_envelope, encode_v2_envelope};
+use ultra_kv::infrastructure::protocol::{decode_v1_envelope, encode_v1_envelope};
 
 struct CountingAllocator;
 
@@ -207,25 +207,25 @@ fn direct_io_buffer_pool_reuse_has_zero_allocations_after_warmup() {
 }
 
 #[test]
-fn protocol_v2_borrowed_routing_has_zero_allocations_after_warmup() {
+fn protocol_v1_borrowed_routing_has_zero_allocations_after_warmup() {
     let guard = allocation_guard();
     let mut frame = BytesMut::new();
-    encode_v2_envelope(
+    encode_v1_envelope(
         EngineTarget::Hot,
         1,
         0,
         b"borrowed-routing-payload",
         &mut frame,
     )
-    .expect("encode protocol v2 frame");
+    .expect("encode protocol v1 frame");
 
     for _ in 0..1_024 {
-        black_box(decode_v2_envelope(frame.as_ref()).expect("warm-up decode"));
+        black_box(decode_v1_envelope(frame.as_ref()).expect("warm-up decode"));
     }
     start_allocation_measurement();
 
     for _ in 0..10_000 {
-        let envelope = decode_v2_envelope(frame.as_ref()).expect("measured decode");
+        let envelope = decode_v1_envelope(frame.as_ref()).expect("measured decode");
         black_box(envelope.target);
         black_box(envelope.request_id);
         black_box(envelope.payload);

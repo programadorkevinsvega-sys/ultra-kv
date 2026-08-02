@@ -6,9 +6,11 @@ vigente de 1.000.000. Ambas compararon la ruta targeted HOT de UltraKV con
 Redis Memory bajo el mismo perfil de carga por escenario.
 
 > **Alcance:** estos resultados describen una ejecución local concreta del 1 de
-> agosto de 2026. Comparan UltraKV Native v2/Wincode con servidores RESP y no
-> constituyen una garantía universal de rendimiento. GET y PUT alternaron
-> UltraKV y Redis con orden balanceado en el mismo host.
+> agosto de 2026. Los reportes fuente llamaron `Native v2/Wincode` a la ruta
+> que el 2 de agosto se consolidó como el único protocolo `Native v1/Wincode`.
+> Los resultados preceden ese cambio de nombre y no constituyen una garantía
+> universal de rendimiento. GET y PUT alternaron UltraKV y Redis con orden
+> balanceado en el mismo host.
 >
 > **Estado:** GET y PUT miden el owner compacto, `mimalloc` v2 y el ajuste de
 > shards. Aunque el directorio del GET de 10 millones contiene
@@ -90,7 +92,7 @@ loopback.
 
 | Proveedor | Versión | Protocolo medido |
 |---|---|---|
-| UltraKV HOT | 0.1.0 | UltraKV Native v2/Wincode, ruta targeted HOT |
+| UltraKV HOT | 0.1.0 | UltraKV Native v1/Wincode (etiquetado v2 en los reportes fuente) |
 | Redis Memory | 8.8.0 | RESP |
 
 ## Cómo leer las tablas
@@ -404,7 +406,8 @@ con el CPU. `required` falla en vez de producir evidencia parcial.
 
 ## Limitaciones y uso correcto
 
-- UltraKV usó Native v2/Wincode; los comparadores usaron RESP. El resultado es
+- UltraKV usó la implementación hoy denominada Native v1/Wincode; los reportes
+  fuente aún la etiquetan v2 y los comparadores usaron RESP. El resultado es
   end-to-end y no aísla únicamente la estructura de datos.
 - Cliente y servidores compartieron host. Una topología de tres VMs añadirá RTT,
   red virtual y posibles límites de ENA, CPU credits o placement.
@@ -446,8 +449,7 @@ en las tablas actuales.
 El GET actual se ejecutó con:
 
 ```bash
-ULTRA_KV_BENCH_TARGETED_HOT=true \
-  cargo run --release -- benchmark \
+cargo run --release -- benchmark \
     --engines ultrakv_ram,redis_memory \
     --scenarios get \
     --dataset 10000000 \
@@ -468,8 +470,7 @@ El nombre de salida anterior es histórico y resulta engañoso: el argumento
 El PUT actual se ejecutó con:
 
 ```bash
-ULTRA_KV_BENCH_TARGETED_HOT=true \
-  cargo run --release -- benchmark \
+cargo run --release -- benchmark \
     --engines ultrakv_ram,redis_memory \
     --scenarios put \
     --dataset 1000000 \

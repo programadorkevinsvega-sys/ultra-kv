@@ -43,7 +43,7 @@ mod tests {
 
         let html = fs::read_to_string(html_path).expect("read HTML");
         assert!(html.contains("<tbody><tr><td>get</td><td>16</td>"));
-        assert!(html.contains("UltraKV (Hybrid) 0.1.0 (Native/Wincode)"));
+        assert!(html.contains("UltraKV (Hybrid) 0.1.0 (Native v1/Wincode)"));
         assert!(html.contains("Engine And Storage Metrics"));
         assert!(html.contains("Runtime And Scheduler Diagnostics"));
         assert!(html.contains("Memory Footprint"));
@@ -214,7 +214,7 @@ mod tests {
                 engine: engine.display().to_string(),
                 engine_kind: engine,
                 engine_version: "0.1.0".to_string(),
-                protocol: "Native/Wincode".to_string(),
+                protocol: "Native v1/Wincode".to_string(),
                 scenario,
                 dataset_size: 16,
                 value_size_bytes: 256,

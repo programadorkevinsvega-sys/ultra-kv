@@ -22,7 +22,7 @@ for file in \
   tests/fase0_contract_snapshot.rs \
   tests/fase0_e2e.rs \
   tests/fase0_observability.rs \
-  fuzz/fuzz_targets/protocol_decode.rs \
+  fuzz/fuzz_targets/protocol_v1_decode.rs \
   scripts/test_fase1_smoke.sh \
   scripts/test_fase1_mutation.sh \
   deny.toml; do

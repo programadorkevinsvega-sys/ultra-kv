@@ -15,8 +15,7 @@ use ultra_kv::domain::ports::local_ram_engine::LocalRamEngineConfig;
 use ultra_kv::infrastructure::disk::{BitcaskDiskRepository, DiskWarmBatchSink};
 use ultra_kv::infrastructure::memory::{DashMapCacheRepository, HotEngine, SharedNothingEngine};
 use ultra_kv::interfaces::tcp::{
-    SharedNothingProtocolMode, SharedNothingServer, SharedNothingServerConfig, TcpKvServer,
-    TcpServerConfig,
+    SharedNothingServer, SharedNothingServerConfig, TcpKvServer, TcpServerConfig,
 };
 use ultra_kv::{
     EngineTarget, KvEngine, KvResult, SdkRoutingMode, UltraKvClient, UltraKvClientConfig,
@@ -88,9 +87,9 @@ fn tcp_config() -> TcpServerConfig {
         idle_timeout: Duration::from_secs(5),
         io_timeout: Duration::from_secs(2),
         shutdown_grace: Duration::from_secs(2),
-        v2_pipeline_max_ops: 64,
-        v2_pipeline_max_bytes: 16 * 1024 * 1024,
-        v2_pipeline_max_duration: Duration::from_millis(1),
+        v1_pipeline_max_ops: 64,
+        v1_pipeline_max_bytes: 16 * 1024 * 1024,
+        v1_pipeline_max_duration: Duration::from_millis(1),
         busy_poll_duration: Duration::ZERO,
         metrics_enabled: false,
         external_telemetry_enabled: false,
@@ -104,10 +103,7 @@ async fn bind_engine<E>(
 where
     E: KvEngine + Clone + Send + 'static,
 {
-    Ok(
-        TcpKvServer::bind_targeted_engine_with_config("127.0.0.1:0", engine, target, tcp_config())
-            .await?,
-    )
+    Ok(TcpKvServer::bind_with_config("127.0.0.1:0", engine, target, tcp_config()).await?)
 }
 
 fn spawn_engine<E>(
@@ -174,7 +170,6 @@ async fn direct_and_unified_sdk_use_all_five_engines_without_shared_state()
             shutdown_grace: Duration::from_secs(2),
             metrics_enabled: false,
             external_telemetry_enabled: false,
-            protocol_mode: SharedNothingProtocolMode::TargetedV2,
         },
         SharedNothingEngine::new,
     )?;
