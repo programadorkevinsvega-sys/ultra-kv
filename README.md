@@ -560,15 +560,17 @@ manualmente. Primero inspeccione el plan y luego arranque ambos procesos:
 ./scripts/run_ultrakv_with_metrics_agent.sh
 ```
 
-El lanzador inicia HOT, reserva automáticamente el núcleo físico menos ocupado,
-inyecta el PID real al agente y detiene ambos procesos con `Ctrl+C`. El
+El lanzador inicia HOT, descarta CPU permitidas pero offline, reserva
+automáticamente el núcleo físico/SMT menos ocupado cuando la topología está
+disponible y usa una vCPU lógica dedicada cuando el hipervisor no la expone.
+También inyecta el PID real al agente y detiene ambos procesos con `Ctrl+C`. El
 `TARGET_PID` de `.env` sólo se usa al ejecutar el agente de forma independiente.
 
 `auto` no modifica silenciosamente la afinidad del motor. Reserve primero un
-núcleo físico con el lanzador, `taskset`, cpuset/cgroup o la configuración CPU
-de Docker. Si no existe una CPU cuyos hilos hermanos estén fuera del cpuset del
-motor, el agente aborta. Consulte el runbook para el procedimiento manual y la
-selección de todos los hilos SMT.
+grupo de CPU con el lanzador, `taskset`, cpuset/cgroup o la configuración CPU
+de Docker. Con topología física visible, todos los hilos SMT del grupo deben
+quedar fuera del motor; en una VM opaca la garantía se limita a una vCPU del
+scheduler invitado. Consulte el runbook para el procedimiento manual.
 
 Para Redis dentro de Docker, `TARGET_PID` es el PID del host obtenido con
 `docker inspect -f '{{.State.Pid}}' <contenedor>` y el ejecutable esperado suele

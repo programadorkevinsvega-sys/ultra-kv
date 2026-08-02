@@ -39,19 +39,23 @@ y expiracion automatica. El token se omite de JSON, checkpoints e informes.
 `ULTRA_KV_BENCH_METRICS_AGENT_CPUSET` acepta `auto`, `none` o una unica CPU.
 Use `auto` para evidencia competitiva. El agente:
 
-1. lee las CPU permitidas para el motor y para si mismo;
-2. descarta cada CPU cuyo nucleo fisico o hilos SMT puedan ser usados por el
-   motor;
-3. mide durante 100 ms la actividad de los candidatos y elige el menos ocupado;
-4. fija su unico hilo a esa CPU;
-5. rechaza solicitudes posteriores si el motor vuelve a invadir el nucleo.
+1. cruza la afinidad permitida con las CPU online publicadas en `/proc/stat`;
+2. cuando existe topologia fisica, descarta cada CPU cuyo nucleo o hilos SMT
+   puedan ser usados por el motor;
+3. cuando el hipervisor no publica topologia, usa cada vCPU online como unidad
+   de aislamiento del scheduler invitado;
+4. mide durante 100 ms la actividad de los candidatos y elige el menos ocupado;
+5. fija su unico hilo a esa CPU;
+6. rechaza solicitudes posteriores si el motor vuelve a invadir el grupo.
 
 El agente no cambia la afinidad del motor. Antes de arrancarlo, reserve un
-nucleo fisico completo para el agente. Identifique CPU, core e hilos SMT:
+nucleo fisico completo cuando la plataforma publique esa informacion. Compare
+CPU activas, afinidad, core e hilos SMT:
 
 ```bash
 lscpu -e=CPU,CORE,SOCKET,ONLINE
 grep Cpus_allowed_list /proc/self/status
+grep '^cpu[0-9]' /proc/stat
 ```
 
 En una VM de ocho CPU donde `CPU 7` no comparte `CORE` con ninguna CPU usada
@@ -63,9 +67,13 @@ taskset -c 0-6 ./target/release/ultra-kv
 
 Si `CPU 7` comparte core fisico con, por ejemplo, `CPU 3`, excluya ambos del
 motor y use las restantes. Ejecute el agente desde una shell sin ese `taskset`,
-para que conserve acceso a la CPU reservada. En una VM sin un core fisico
-adicional no existe aislamiento real: aumente el numero de vCPU o use `none`
-solo para diagnostico, dejando constancia de que agente y motor comparten CPU.
+para que conserve acceso a la CPU reservada.
+
+En una VM que no expone `CORE`/SMT, reserve una vCPU completa. Esto evita que el
+motor y el agente compartan una CPU logica dentro del guest, pero no demuestra
+aislamiento respecto al nucleo fisico ni a otros tenants del host. En una VM
+sin una vCPU adicional, aumente el numero de vCPU o use `none` solo para
+diagnostico, dejando constancia de que agente y motor comparten CPU.
 
 No hay TLS. Use exclusivamente direcciones privadas de la VPC y un security
 group que permita el puerto del agente solo desde la VM cliente. Para generar
@@ -95,10 +103,12 @@ Luego inicie HOT y el agente con un solo comando:
 ./scripts/run_ultrakv_with_metrics_agent.sh
 ```
 
-El script selecciona el core fisico menos ocupado, restringe UltraKV al resto,
-inyecta su PID al agente, muestra ambos PID y mantiene los dos procesos unidos.
-`Ctrl+C` detiene ambos. Si cualquiera termina inesperadamente, el otro tambien
-se detiene para evitar una campaña sin medicion.
+El script filtra primero CPU offline, selecciona el core fisico/SMT menos
+ocupado cuando la topologia esta visible y, si el hipervisor la oculta, reserva
+la vCPU online menos ocupada. Luego restringe UltraKV al resto, inyecta su PID
+al agente, muestra ambos PID y mantiene los dos procesos unidos. `Ctrl+C`
+detiene ambos. Si cualquiera termina inesperadamente, el otro tambien se
+detiene para evitar una campaña sin medicion.
 
 La configuracion relevante es:
 

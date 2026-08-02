@@ -140,7 +140,7 @@ struct AgentState {
     disk_device: String,
     agent_cpu_affinity: String,
     reserved_cpu: Option<usize>,
-    reserved_physical_siblings: Vec<usize>,
+    reserved_cpu_group: Vec<usize>,
     session_timeout: Duration,
     active: Mutex<Option<ActiveSession>>,
 }
@@ -164,13 +164,19 @@ struct ActiveSession {
 struct AgentAffinityBinding {
     _guard: ProcessAffinityGuard,
     cpu: usize,
-    physical_siblings: Vec<usize>,
+    isolation_group: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CpuCandidate {
     cpu: usize,
-    physical_siblings: Vec<usize>,
+    isolation_group: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CpuTopologyMode {
+    Physical,
+    LogicalVcpu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,8 +397,8 @@ impl AgentState {
             disk_device: config.disk_device.clone(),
             agent_cpu_affinity: cpu_affinity(std::process::id())?,
             reserved_cpu: affinity.map(|binding| binding.cpu),
-            reserved_physical_siblings: affinity
-                .map(|binding| binding.physical_siblings.clone())
+            reserved_cpu_group: affinity
+                .map(|binding| binding.isolation_group.clone())
                 .unwrap_or_default(),
             session_timeout: config.session_timeout,
             active: Mutex::new(None),
@@ -448,14 +454,14 @@ impl AgentState {
                 .into_iter()
                 .collect::<HashSet<_>>();
             if self
-                .reserved_physical_siblings
+                .reserved_cpu_group
                 .iter()
                 .any(|cpu| target_cpus.contains(cpu))
             {
                 bail!(
-                    "target PID {} now overlaps reserved physical CPU siblings {}; restore its cpuset before benchmarking",
+                    "target PID {} now overlaps reserved CPU isolation group {}; restore its cpuset before benchmarking",
                     self.target.pid,
-                    format_cpu_set(self.reserved_physical_siblings.as_slice())
+                    format_cpu_set(self.reserved_cpu_group.as_slice())
                 );
             }
         }
@@ -674,13 +680,34 @@ async fn apply_metrics_agent_affinity(
         return Ok(None);
     }
 
-    let allowed = allowed_logical_cpu_ids().context("read metrics-agent CPU affinity")?;
+    let affinity_allowed = allowed_logical_cpu_ids().context("read metrics-agent CPU affinity")?;
+    let cpu_samples = read_cpu_time_samples(Path::new("/proc/stat"))?;
+    let active_cpus = cpu_samples.keys().copied().collect::<HashSet<_>>();
+    let allowed = affinity_allowed
+        .into_iter()
+        .filter(|cpu| active_cpus.contains(cpu))
+        .collect::<Vec<_>>();
+    if allowed.is_empty() {
+        bail!("metrics-agent affinity contains no online CPU reported by /proc/stat");
+    }
     let target_affinity = cpu_affinity(config.target_pid)?;
     let target_cpus = parse_cpu_set(target_affinity.as_str())?
         .into_iter()
         .collect::<HashSet<_>>();
+    let (isolation_groups, topology_mode) =
+        resolve_cpu_isolation_groups(allowed.as_slice(), &active_cpus, |cpu| {
+            physical_thread_siblings(cpu)
+        });
+    if topology_mode == CpuTopologyMode::LogicalVcpu {
+        eprintln!(
+            "warning: physical CPU topology is unavailable; metrics-agent isolation is using online logical CPUs/vCPUs"
+        );
+    }
     let candidates = exclusive_cpu_candidates(allowed.as_slice(), &target_cpus, |cpu| {
-        physical_thread_siblings(cpu)
+        isolation_groups
+            .get(&cpu)
+            .cloned()
+            .with_context(|| format!("resolve CPU isolation group for logical CPU {cpu}"))
     })?;
 
     let selected = match config.cpu_affinity {
@@ -688,7 +715,7 @@ async fn apply_metrics_agent_affinity(
         MetricsAgentCpuAffinity::Auto => {
             if candidates.is_empty() {
                 bail!(
-                    "metrics-agent CPU isolation requires a physical core outside target cpuset `{target_affinity}`; reserve one with taskset/cgroup and restart the agent"
+                    "metrics-agent CPU isolation requires an online CPU group outside target cpuset `{target_affinity}`; reserve one with the combined launcher or taskset/cgroup and restart the agent"
                 );
             }
             let candidate_cpus = candidates
@@ -713,7 +740,7 @@ async fn apply_metrics_agent_affinity(
                 .find(|candidate| candidate.cpu == cpu)
                 .with_context(|| {
                     format!(
-                        "metrics-agent CPU {cpu} shares a physical core with target cpuset `{target_affinity}`; reserve the complete physical core"
+                        "metrics-agent CPU {cpu} shares its isolation group with target cpuset `{target_affinity}`; reserve the complete group"
                     )
                 })?
         }
@@ -732,7 +759,7 @@ async fn apply_metrics_agent_affinity(
     Ok(Some(AgentAffinityBinding {
         _guard: guard,
         cpu: selected.cpu,
-        physical_siblings: selected.physical_siblings,
+        isolation_group: selected.isolation_group,
     }))
 }
 
@@ -749,21 +776,52 @@ where
         if target_cpus.contains(&cpu) {
             continue;
         }
-        let physical_siblings = siblings_for(cpu)?;
-        if physical_siblings.is_empty() || !physical_siblings.contains(&cpu) {
-            bail!("invalid physical CPU topology for logical CPU {cpu}");
+        let isolation_group = siblings_for(cpu)?;
+        if isolation_group.is_empty() || !isolation_group.contains(&cpu) {
+            bail!("invalid CPU isolation group for logical CPU {cpu}");
         }
-        if physical_siblings
+        if isolation_group
             .iter()
             .all(|sibling| !target_cpus.contains(sibling))
         {
             candidates.push(CpuCandidate {
                 cpu,
-                physical_siblings,
+                isolation_group,
             });
         }
     }
     Ok(candidates)
+}
+
+fn resolve_cpu_isolation_groups<F>(
+    allowed: &[usize],
+    active_cpus: &HashSet<usize>,
+    mut physical_siblings_for: F,
+) -> (BTreeMap<usize, Vec<usize>>, CpuTopologyMode)
+where
+    F: FnMut(usize) -> Result<Vec<usize>>,
+{
+    let logical_groups = || {
+        allowed
+            .iter()
+            .copied()
+            .map(|cpu| (cpu, vec![cpu]))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut groups = BTreeMap::new();
+    for cpu in allowed.iter().copied() {
+        let Ok(mut siblings) = physical_siblings_for(cpu) else {
+            return (logical_groups(), CpuTopologyMode::LogicalVcpu);
+        };
+        siblings.retain(|sibling| active_cpus.contains(sibling));
+        siblings.sort_unstable();
+        siblings.dedup();
+        if siblings.is_empty() || !siblings.contains(&cpu) {
+            return (logical_groups(), CpuTopologyMode::LogicalVcpu);
+        }
+        groups.insert(cpu, siblings);
+    }
+    (groups, CpuTopologyMode::Physical)
 }
 
 fn physical_thread_siblings(cpu: usize) -> Result<Vec<usize>> {
@@ -1017,11 +1075,11 @@ mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
 
     use super::{
-        CpuTimeSample, MIN_TOKEN_BYTES, MetricsAgentConfig, MetricsAgentCpuAffinity,
-        RemoteMetricsClient, RemotePerfPlan, constant_time_eq, exclusive_cpu_candidates,
-        new_session_id, parse_cpu_time_samples, run_metrics_agent,
-        select_least_loaded_cpu_from_samples, validate_expected_executable, validate_perf_plan,
-        validate_token,
+        CpuTimeSample, CpuTopologyMode, MIN_TOKEN_BYTES, MetricsAgentConfig,
+        MetricsAgentCpuAffinity, RemoteMetricsClient, RemotePerfPlan, constant_time_eq,
+        exclusive_cpu_candidates, new_session_id, parse_cpu_time_samples,
+        resolve_cpu_isolation_groups, run_metrics_agent, select_least_loaded_cpu_from_samples,
+        validate_expected_executable, validate_perf_plan, validate_token,
     };
     use crate::benchmark_framework::model::HardwareCounterMode;
     use std::collections::{BTreeMap, HashSet};
@@ -1093,6 +1151,31 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 3]
         );
+
+        let active_cpus = HashSet::from([0, 1, 4, 5]);
+        let (physical_groups, topology_mode) =
+            resolve_cpu_isolation_groups(&[0, 1, 4, 5], &active_cpus, |cpu| {
+                Ok(if cpu % 2 == 0 {
+                    vec![0, 4, 8]
+                } else {
+                    vec![1, 5, 9]
+                })
+            });
+        assert_eq!(topology_mode, CpuTopologyMode::Physical);
+        assert_eq!(physical_groups[&0], [0, 4]);
+        assert_eq!(physical_groups[&5], [1, 5]);
+
+        let (logical_groups, topology_mode) =
+            resolve_cpu_isolation_groups(&[0, 1], &HashSet::from([0, 1]), |cpu| {
+                if cpu == 0 {
+                    Ok(vec![0])
+                } else {
+                    Err(anyhow::anyhow!("virtual topology unavailable"))
+                }
+            });
+        assert_eq!(topology_mode, CpuTopologyMode::LogicalVcpu);
+        assert_eq!(logical_groups[&0], [0]);
+        assert_eq!(logical_groups[&1], [1]);
 
         let before = BTreeMap::from([
             (

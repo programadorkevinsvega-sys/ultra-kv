@@ -13,9 +13,11 @@ usage() {
 run_ultrakv_with_metrics_agent.sh [--dry-run]
 
 Starts the HOT server and benchmark metrics agent together. The launcher
-automatically reserves one complete physical CPU core for the agent, constrains
-UltraKV to every other allowed CPU, supplies the live server PID to the agent,
-and stops both processes together.
+automatically reserves one CPU scheduling unit for the agent, constrains
+UltraKV to every other usable CPU, supplies the live server PID to the agent,
+and stops both processes together. On bare metal or topology-aware VMs the
+unit is a complete physical core including SMT siblings. When a hypervisor does
+not expose physical topology, the unit is one online vCPU.
 
   --dry-run  Print the selected CPU layout without starting either process.
 
@@ -156,7 +158,7 @@ select_least_loaded_group() {
     fi
   done
 
-  [[ -n "$best_group" ]] || die "no physical CPU group is available"
+  [[ -n "$best_group" ]] || die "no CPU isolation group is available"
   printf '%s\n' "$best_group"
 }
 
@@ -197,38 +199,84 @@ done
 allowed_spec="$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)"
 [[ -n "$allowed_spec" ]] || die "could not read the launcher CPU affinity"
 mapfile -t allowed_cpus < <(expand_cpuset "$allowed_spec" | sort -n -u)
-((${#allowed_cpus[@]} >= 2)) || die "at least two allowed CPUs are required"
 
-declare -A allowed_map=() seen_groups=()
-for cpu in "${allowed_cpus[@]}"; do
-  allowed_map["$cpu"]=1
+declare -A active_map=() usable_map=() seen_groups=()
+mapfile -t active_cpus < <(
+  awk '$1 ~ /^cpu[0-9]+$/ { sub(/^cpu/, "", $1); print $1 }' /proc/stat | sort -n -u
+)
+((${#active_cpus[@]} > 0)) || die "no online CPUs were found in /proc/stat"
+for cpu in "${active_cpus[@]}"; do
+  active_map["$cpu"]=1
 done
 
-physical_groups=()
+usable_cpus=()
 for cpu in "${allowed_cpus[@]}"; do
-  topology_file="/sys/devices/system/cpu/cpu${cpu}/topology/thread_siblings_list"
-  [[ -r "$topology_file" ]] || die "CPU topology is unavailable: $topology_file"
-  sibling_spec="$(<"$topology_file")"
-  mapfile -t all_siblings < <(expand_cpuset "$sibling_spec" | sort -n -u)
-  group_cpus=()
-  complete_group=true
-  for sibling in "${all_siblings[@]}"; do
-    if [[ -z "${allowed_map[$sibling]:-}" ]]; then
-      complete_group=false
-      break
-    fi
-    group_cpus+=("$sibling")
-  done
-  [[ "$complete_group" == true ]] || continue
-  group="$(join_cpus "${group_cpus[@]}")"
-  if [[ -z "${seen_groups[$group]:-}" ]]; then
-    seen_groups["$group"]=1
-    physical_groups+=("$group")
+  if [[ -n "${active_map[$cpu]:-}" ]]; then
+    usable_map["$cpu"]=1
+    usable_cpus+=("$cpu")
   fi
 done
+((${#usable_cpus[@]} >= 2)) ||
+  die "at least two allowed online CPUs are required for isolated server and agent execution"
 
-((${#physical_groups[@]} >= 2)) ||
-  die "at least two complete physical cores are required for isolated server and agent execution"
+topology_mode="physical"
+declare -A sibling_groups=()
+for cpu in "${usable_cpus[@]}"; do
+  topology_file="/sys/devices/system/cpu/cpu${cpu}/topology/thread_siblings_list"
+  if [[ ! -r "$topology_file" ]]; then
+    topology_mode="logical-vcpu"
+    break
+  fi
+  sibling_spec="$(<"$topology_file")"
+  if ! expanded_siblings="$(expand_cpuset "$sibling_spec" 2>/dev/null)"; then
+    topology_mode="logical-vcpu"
+    break
+  fi
+  mapfile -t all_siblings < <(printf '%s\n' "$expanded_siblings" | sort -n -u)
+  group_cpus=()
+  for sibling in "${all_siblings[@]}"; do
+    if [[ -n "${active_map[$sibling]:-}" ]]; then
+      group_cpus+=("$sibling")
+    fi
+  done
+  group="$(join_cpus "${group_cpus[@]}")"
+  if [[ -z "$group" || ",${group}," != *",${cpu},"* ]]; then
+    topology_mode="logical-vcpu"
+    break
+  fi
+  sibling_groups["$cpu"]="$group"
+done
+
+isolation_groups=()
+if [[ "$topology_mode" == "physical" ]]; then
+  for cpu in "${usable_cpus[@]}"; do
+    group="${sibling_groups[$cpu]}"
+    IFS=',' read -ra group_cpus <<<"$group"
+    complete_group=true
+    for sibling in "${group_cpus[@]}"; do
+      if [[ -z "${usable_map[$sibling]:-}" ]]; then
+        complete_group=false
+        break
+      fi
+    done
+    [[ "$complete_group" == true ]] || continue
+    if [[ -z "${seen_groups[$group]:-}" ]]; then
+      seen_groups["$group"]=1
+      isolation_groups+=("$group")
+    fi
+  done
+else
+  for cpu in "${usable_cpus[@]}"; do
+    isolation_groups+=("$cpu")
+  done
+fi
+
+if ((${#isolation_groups[@]} < 2)); then
+  if [[ "$topology_mode" == "physical" ]]; then
+    die "at least two complete physical cores must be available inside the allowed online CPU set"
+  fi
+  die "at least two online vCPUs are required for isolated server and agent execution"
+fi
 
 agent_policy="${ULTRA_KV_BENCH_METRICS_AGENT_CPUSET:-}"
 if [[ -z "$agent_policy" ]]; then
@@ -237,7 +285,7 @@ fi
 agent_policy="${agent_policy:-auto}"
 case "${agent_policy,,}" in
   auto)
-    reserved_group="$(select_least_loaded_group physical_groups)"
+    reserved_group="$(select_least_loaded_group isolation_groups)"
     ;;
   none)
     die "ULTRA_KV_BENCH_METRICS_AGENT_CPUSET=none disables isolation; use auto or one CPU"
@@ -247,7 +295,7 @@ case "${agent_policy,,}" in
     ((${#requested_cpus[@]} == 1)) || die "metrics-agent cpuset must contain exactly one CPU"
     requested_cpu="${requested_cpus[0]}"
     reserved_group=""
-    for group in "${physical_groups[@]}"; do
+    for group in "${isolation_groups[@]}"; do
       IFS=',' read -ra group_cpus <<<"$group"
       for cpu in "${group_cpus[@]}"; do
         if [[ "$cpu" == "$requested_cpu" ]]; then
@@ -257,7 +305,7 @@ case "${agent_policy,,}" in
       done
     done
     [[ -n "$reserved_group" ]] ||
-      die "requested agent CPU $requested_cpu is not part of a complete allowed physical core"
+      die "requested agent CPU $requested_cpu is not part of an available CPU isolation group"
     ;;
 esac
 
@@ -267,7 +315,7 @@ for cpu in "${reserved_cpus[@]}"; do
   reserved_map["$cpu"]=1
 done
 engine_cpus=()
-for cpu in "${allowed_cpus[@]}"; do
+for cpu in "${usable_cpus[@]}"; do
   if [[ -z "${reserved_map[$cpu]:-}" ]]; then
     engine_cpus+=("$cpu")
   fi
@@ -275,9 +323,16 @@ done
 ((${#engine_cpus[@]} > 0)) || die "CPU reservation leaves no CPU for UltraKV"
 engine_cpuset="$(join_cpus "${engine_cpus[@]}")"
 
-printf 'Allowed CPUs:          %s\n' "$allowed_spec"
-printf 'Reserved physical core: %s\n' "$reserved_group"
-printf 'UltraKV CPU set:         %s\n' "$engine_cpuset"
+printf 'Kernel affinity mask: %s\n' "$allowed_spec"
+printf 'Usable online CPUs:   %s\n' "$(join_cpus "${usable_cpus[@]}")"
+if [[ "$topology_mode" == "physical" ]]; then
+  printf 'Topology mode:        physical core / SMT\n'
+  printf 'Reserved core:        %s\n' "$reserved_group"
+else
+  printf 'Topology mode:        logical vCPU fallback (physical topology unavailable)\n'
+  printf 'Reserved vCPU:        %s\n' "$reserved_group"
+fi
+printf 'UltraKV CPU set:      %s\n' "$engine_cpuset"
 
 if [[ "$DRY_RUN" == true ]]; then
   exit 0
