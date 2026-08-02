@@ -76,9 +76,6 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
         ("ULTRA_KV_RUNTIME_WORKER_THREADS", "0"),
         ("ULTRA_KV_RUNTIME_WORKER_THREADS", "1025"),
         ("ULTRA_KV_RUNTIME_WORKER_AFFINITY", "invalid"),
-        ("ULTRA_KV_BIND_ADDR", "invalid"),
-        ("ULTRA_KV_DATA_DIR", " "),
-        ("ULTRA_KV_DATA_FILE", " "),
         ("ULTRA_KV_SWEEP_INTERVAL_MS", "x"),
         ("ULTRA_KV_SWEEP_INTERVAL_MS", "0"),
         ("ULTRA_KV_SWEEP_CHUNK_SIZE", "x"),
@@ -176,9 +173,6 @@ async fn main_binary_rejects_every_invalid_environment_boundary()
 
     for name in [
         "ULTRA_KV_ENGINE",
-        "ULTRA_KV_BIND_ADDR",
-        "ULTRA_KV_DATA_DIR",
-        "ULTRA_KV_DATA_FILE",
         "ULTRA_KV_SWEEP_INTERVAL_MS",
         "ULTRA_KV_SWEEP_CHUNK_SIZE",
         "ULTRA_KV_MAX_KEY_BYTES",
@@ -326,15 +320,16 @@ async fn main_binary_propagates_telemetry_storage_and_bind_failures()
     std::fs::write(&occupied, b"not a directory")?;
     let mut storage = isolated_server_command(temp.path())?;
     storage
-        .env("ULTRA_KV_DATA_DIR", &occupied)
-        .env("ULTRA_KV_DATA_FILE", "data.log")
+        .env("ULTRA_KV_ENGINE", "cold")
+        .env("ULTRA_KV_COLD_DATA_DIR", &occupied)
         .env("ULTRA_KV_LOG_DIR", temp.path().join("storage-logs"));
     assert!(command_exits_with_failure(storage).await?);
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let endpoint = listener.local_addr()?.to_string();
     let mut bind = isolated_server_command(temp.path())?;
-    bind.env("ULTRA_KV_BIND_ADDR", endpoint)
+    bind.env("ULTRA_KV_ENGINE", "hot")
+        .env("ULTRA_KV_HOT_ENDPOINT", endpoint)
         .env("ULTRA_KV_DATA_DIR", temp.path().join("bind-data"))
         .env("ULTRA_KV_DATA_FILE", "data.log")
         .env("ULTRA_KV_LOG_DIR", temp.path().join("bind-logs"));

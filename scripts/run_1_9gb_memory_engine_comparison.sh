@@ -22,12 +22,17 @@ if [[ -f "$ROOT_DIR/.env" ]]; then
 fi
 
 DATASET="${ULTRA_KV_BENCH_MEMORY_DATASET:-8000000}"
+MEMORY_TARGET="${ULTRA_KV_BENCH_MEMORY_TARGET:-330B}"
 ESTIMATED_ENTRY_SIZE="${ULTRA_KV_BENCH_MEMORY_ENTRY_ESTIMATE:-400B}"
 VALUE_SIZE="${ULTRA_KV_BENCH_MEMORY_VALUE_SIZE:-256B}"
 WARMUP_SECONDS="${ULTRA_KV_BENCH_MEMORY_WARMUP_SECS:-5}"
 DURATION_SECONDS="${ULTRA_KV_BENCH_MEMORY_DURATION_SECS:-10}"
 REPEATS="${ULTRA_KV_BENCH_MEMORY_REPEATS:-3}"
 PIPELINE_DEPTH="${ULTRA_KV_BENCH_MEMORY_PIPELINE_DEPTH:-8}"
+TARGET_BYTES_PER_ENTRY="$(parse_byte_size "$MEMORY_TARGET")" || {
+  echo "ULTRA_KV_BENCH_MEMORY_TARGET must be a valid byte size" >&2
+  exit 2
+}
 ESTIMATED_BYTES_PER_ENTRY="$(parse_byte_size "$ESTIMATED_ENTRY_SIZE")" || {
   echo "ULTRA_KV_BENCH_MEMORY_ENTRY_ESTIMATE must be a valid byte size" >&2
   exit 2
@@ -36,8 +41,8 @@ VALUE_SIZE_BYTES="$(parse_byte_size "$VALUE_SIZE")" || {
   echo "ULTRA_KV_BENCH_MEMORY_VALUE_SIZE must be a valid byte size" >&2
   exit 2
 }
-((ESTIMATED_BYTES_PER_ENTRY > 0 && VALUE_SIZE_BYTES > 0)) || {
-  echo "Benchmark entry and value sizes must resolve to positive bytes" >&2
+((TARGET_BYTES_PER_ENTRY > 0 && ESTIMATED_BYTES_PER_ENTRY > 0 && VALUE_SIZE_BYTES > 0)) || {
+  echo "Benchmark target, entry, and value sizes must resolve to positive bytes" >&2
   exit 2
 }
 [[ "$WARMUP_SECONDS" =~ ^[0-9]+$ ]] || {
@@ -70,7 +75,8 @@ Runs GET and PUT benchmarks sequentially and in isolation for:
 
 By default each scenario uses 8,000,000 keys, 256-byte values, pipeline depth
 8, concurrency 1/2/4/8, 5 seconds of warm-up, 10 seconds of measurement, and
-3 repetitions. ULTRA_KV_BENCH_MEMORY_DATASET selects the key count.
+3 repetitions. ULTRA_KV_BENCH_MEMORY_DATASET selects the key count and
+ULTRA_KV_BENCH_MEMORY_TARGET records the acceptance threshold per key.
 ULTRA_KV_BENCH_MEMORY_ENTRY_ESTIMATE and ULTRA_KV_BENCH_MEMORY_VALUE_SIZE in
 .env accept human-readable byte units.
 ULTRA_KV_BENCH_MEMORY_WARMUP_SECS, ULTRA_KV_BENCH_MEMORY_DURATION_SECS,
@@ -283,6 +289,7 @@ run_scenario() {
   printf '\nStarting isolated engine=%s scenario=%s at %s\n' \
     "$engine" "$scenario" "$(date --iso-8601=seconds)"
   printf 'Output root: %s\n' "$output_relative"
+  printf 'Memory acceptance target: %s bytes/key\n' "$TARGET_BYTES_PER_ENTRY"
 
   if ! ULTRA_KV_BENCH_TARGETED_HOT=true \
     cargo run --release -- benchmark \

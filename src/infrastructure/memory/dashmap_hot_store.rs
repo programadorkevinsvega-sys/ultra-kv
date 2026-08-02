@@ -29,8 +29,12 @@ pub(super) struct DashMapHotStore {
 
 impl DashMapHotStore {
     pub(super) fn new() -> Self {
+        // DashMap defaults to four shards per CPU. Matching the available CPU
+        // count avoids allocator class inflation in its per-shard raw tables.
+        let shard_amount =
+            hot_shard_amount(std::thread::available_parallelism().map_or(1, usize::from));
         Self {
-            records: AlignedDashMap(DashMap::new()),
+            records: AlignedDashMap(DashMap::with_shard_amount(shard_amount)),
             resident_entries: AlignedAtomicU64::new(0),
             resident_bytes: AlignedAtomicU64::new(0),
             ttl_records: AlignedAtomicU64::new(0),
@@ -172,6 +176,13 @@ impl DashMapHotStore {
     }
 }
 
+fn hot_shard_amount(parallelism: usize) -> usize {
+    parallelism
+        .max(2)
+        .checked_next_power_of_two()
+        .unwrap_or(1usize << (usize::BITS - 1))
+}
+
 fn entry_bytes(key: &[u8], value_bytes: usize) -> u64 {
     estimated_cache_entry_bytes(key.len(), value_bytes)
 }
@@ -193,7 +204,7 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    use super::{DashMapHotStore, HotAdmissionLimit, HotLookup, build_hot_entry};
+    use super::{DashMapHotStore, HotAdmissionLimit, HotLookup, build_hot_entry, hot_shard_amount};
     use crate::shared::packed_hot_value::PackedHotValue;
 
     fn set_unbounded(
@@ -210,6 +221,17 @@ mod tests {
                 u64::MAX,
             )
             .expect("unbounded test insertion")
+    }
+
+    #[test]
+    fn shard_amount_tracks_available_parallelism_without_dashmap_over_sharding() {
+        assert_eq!(hot_shard_amount(0), 2);
+        assert_eq!(hot_shard_amount(1), 2);
+        assert_eq!(hot_shard_amount(2), 2);
+        assert_eq!(hot_shard_amount(3), 4);
+        assert_eq!(hot_shard_amount(8), 8);
+        assert_eq!(hot_shard_amount(9), 16);
+        assert_eq!(hot_shard_amount(usize::MAX), 1usize << (usize::BITS - 1));
     }
 
     #[test]

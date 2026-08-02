@@ -263,6 +263,11 @@ una segunda semántica de almacenamiento.
   `DashMap<PackedHotKey, ()>` y separa el payload en una asignación de tamaño
   exacto; conserva GET sin copia y no introduce arena, slab, otro motor ni otro
   perfil.
+- El allocator conserva `mimalloc` con su backend v2 y HOT usa una potencia de
+  dos de shards ajustada al paralelismo disponible, en lugar del multiplicador
+  interno de cuatro shards por CPU de DashMap. La campaña schema 11
+  `1785626761354` midió 322,73 B/clave con un millón de registros, sin purga
+  agresiva: 11,08% menos que el A/B anterior y 13,74% menos que Redis.
 - `EngineValue` mantiene codificación wire idéntica a `Bytes`; los demás
   motores siguen respaldándolo con `Bytes` y el SDK recupera `Bytes` sin copia
   después de decodificar.
@@ -283,9 +288,11 @@ una segunda semántica de almacenamiento.
 - Regenerar el gate MI.2 porque el artefacto `latest.json` anterior no incluye
   pipeline v2, telemetría de lotes, profundidad justa ni asignación fusionada.
 - Repetir el A/B de 8.000.000 de claves, valores de 256 bytes y pipeline 8; no
-  atribuir todavía al layout compacto mejoras de RSS, throughput, p99,
-  migraciones, kernel time ni ops/core. El criterio de memoria es
-  `<=330 B/clave` incremental sin compresión ni deduplicación.
+  extrapolar a ese perfil la aprobación de memoria obtenida con 1.000.000 de
+  claves. También falta PUT y `ULTRA_KV_BENCH_PERF_MODE=required`. El criterio
+  de memoria es `<=330 B/clave` incremental sin compresión ni deduplicación.
+- Rechazar el ajuste de allocator o shards si el A/B degrada throughput, p99,
+  p99.9, operaciones por núcleo o cambios de contexto en C1/C2/C4/C8.
 
 **Cierre**
 

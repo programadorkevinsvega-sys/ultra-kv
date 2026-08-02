@@ -10,7 +10,8 @@ under sustained load.
 
 ## Decision
 
-- Use `mimalloc` as the global allocator for runtime and benchmark binaries.
+- Use `mimalloc` with its supported v2 backend as the global allocator for
+  runtime and benchmark binaries.
 - Load server settings through `ServerConfig::from_env`.
 - Keep every required server setting documented in `.env.example`.
 - Reject missing or invalid required values instead of silently starting with

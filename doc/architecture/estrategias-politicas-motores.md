@@ -74,7 +74,11 @@ bloque de control intrusivo, mientras el payload usa una asignación de tamaño
 exacto. Para valores de 256 bytes esto evita elevar el payload a la clase de
 320 bytes del allocator al concatenarle la clave. GET incrementa el contador
 de referencias del bloque, devuelve `EngineValue` sin copiar y conserva la
-codificación wire histórica de `Bytes`.
+codificación wire histórica de `Bytes`. El binario usa el backend v2 soportado
+por `mimalloc` y HOT crea una potencia de dos de shards equivalente al
+paralelismo lógico disponible, con mínimo dos. Esto evita el multiplicador
+predeterminado de cuatro shards por CPU de DashMap y el redondeo de cada tabla
+interna a clases de asignación sobredimensionadas.
 
 El transporte v2 drena únicamente frames ya disponibles y acumula respuestas
 en orden hasta el primer límite de operaciones, bytes, tiempo o `WouldBlock`.
@@ -203,6 +207,14 @@ copia en GET. El layout compacto estima aproximadamente 323 B/clave para ese
 caso, pero esa cifra no es evidencia RSS. El baseline medido antes del cambio
 fue `530,65 B/clave` para HOT con 8.000.000 de claves; debe repetirse la campaña
 idéntica antes de declarar alcanzado el objetivo o ausencia de regresión.
+La campaña compacta inicial de 1.000.000 de claves registró `362,95 B/clave`.
+Después de seleccionar `mimalloc` v2 y ocho shards sobre ocho CPU, la campaña
+schema 11 `1785626761354` midió `322,73 B/clave`: 20,81 MiB vacíos, 328,59 MiB
+cargados y 307,78 MiB incrementales. Superó el criterio `<=330 B/clave` por
+7,27 bytes y quedó 13,74% por debajo de Redis (`374,14 B/clave`) para
+GET/1.000.000/payload 256/pipeline 8. No se configuró
+`MIMALLOC_PURGE_DELAY=0`. Esta evidencia no cierra todavía el perfil de
+8.000.000 de claves, PUT ni los contadores PMU requeridos.
 
 ## Observabilidad
 

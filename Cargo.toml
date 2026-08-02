@@ -27,7 +27,7 @@ futures-util = { version = "0.3.31", features = ["sink"] }
 hdrhistogram = "7.5.4"
 io-uring = "0.7.13"
 libc = "0.2.186"
-mimalloc = "0.1.48"
+mimalloc = { version = "0.1.48", features = ["v2"] }
 loom = { version = "0.7.2", optional = true }
 opentelemetry = { version = "0.27.1", features = ["metrics", "trace"] }
 opentelemetry-otlp = { version = "0.27.0", default-features = false, features = ["grpc-tonic", "metrics", "trace"] }
