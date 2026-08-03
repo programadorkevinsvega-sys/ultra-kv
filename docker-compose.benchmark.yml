@@ -40,7 +40,7 @@ x-observability-service: &observability-service
 services:
   redis:
     <<: *benchmark-service
-    image: redis:8.8.0
+    image: redis:8.10.0
     command:
       - redis-server
       - --bind
