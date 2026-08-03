@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use bytes::{Bytes, BytesMut};
-use ultra_kv::EngineTarget;
 use ultra_kv::KvEngine;
 use ultra_kv::domain::entities::record::ValueRecord;
 use ultra_kv::domain::entities::storage::StorageClass;
@@ -13,7 +12,9 @@ use ultra_kv::domain::ports::cache_repository::{CacheLookup, CacheRepository};
 use ultra_kv::domain::ports::local_ram_engine::LocalRamEngineConfig;
 use ultra_kv::infrastructure::disk::{AlignedBufferPool, DirectIoConfig, DirectIoFallbackPolicy};
 use ultra_kv::infrastructure::memory::{DashMapCacheRepository, HotEngine};
-use ultra_kv::infrastructure::protocol::{decode_v1_envelope, encode_v1_envelope};
+use ultra_kv::infrastructure::protocol::{
+    V2Opcode, V2RequestMode, append_v2_request_header, try_decode_v2_request_header,
+};
 
 struct CountingAllocator;
 
@@ -207,28 +208,36 @@ fn direct_io_buffer_pool_reuse_has_zero_allocations_after_warmup() {
 }
 
 #[test]
-fn protocol_v1_borrowed_routing_has_zero_allocations_after_warmup() {
+fn protocol_v2_borrowed_routing_has_zero_allocations_after_warmup() {
     let guard = allocation_guard();
     let mut frame = BytesMut::new();
-    encode_v1_envelope(
-        EngineTarget::Hot,
-        1,
-        0,
-        b"borrowed-routing-payload",
+    append_v2_request_header(
         &mut frame,
+        V2RequestMode::Direct,
+        V2Opcode::Get,
+        1,
+        b"borrowed-routing-payload".len(),
     )
-    .expect("encode protocol v1 frame");
+    .expect("encode protocol v2 frame");
+    frame.extend_from_slice(b"borrowed-routing-payload");
 
     for _ in 0..1_024 {
-        black_box(decode_v1_envelope(frame.as_ref()).expect("warm-up decode"));
+        black_box(
+            try_decode_v2_request_header(frame.as_ref(), V2RequestMode::Direct)
+                .expect("warm-up decode")
+                .expect("complete header"),
+        );
     }
     start_allocation_measurement();
 
     for _ in 0..10_000 {
-        let envelope = decode_v1_envelope(frame.as_ref()).expect("measured decode");
-        black_box(envelope.target);
-        black_box(envelope.request_id);
-        black_box(envelope.payload);
+        let header = try_decode_v2_request_header(frame.as_ref(), V2RequestMode::Direct)
+            .expect("measured decode")
+            .expect("complete header");
+        black_box(header.target);
+        black_box(header.opcode);
+        black_box(header.request_id);
+        black_box(&frame[header.frame_len - header.payload_len..header.frame_len]);
     }
 
     assert_eq!(finish_allocation_measurement(), 0);

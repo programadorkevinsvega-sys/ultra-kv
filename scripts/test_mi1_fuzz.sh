@@ -11,7 +11,7 @@ verify_resources_apply "$@"
 mode="${1:-build}"
 case "$mode" in
   build)
-    cargo +nightly fuzz build protocol_v1_decode
+    cargo +nightly fuzz build protocol_v2_decode
     ;;
   run)
     duration="${FUZZ_SECONDS:-60}"
@@ -20,7 +20,7 @@ case "$mode" in
       exit 2
     }
     ionice -c 3 nice -n 19 \
-      cargo +nightly fuzz run protocol_v1_decode -- "-max_total_time=${duration}"
+      cargo +nightly fuzz run protocol_v2_decode -- "-max_total_time=${duration}"
     ;;
   *)
     echo "usage: $0 [build|run]" >&2

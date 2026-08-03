@@ -5,7 +5,7 @@ use bytes::Bytes;
 use tokio_util::sync::CancellationToken;
 use ultra_kv::domain::ports::local_ram_engine::LocalRamEngineConfig;
 use ultra_kv::infrastructure::memory::{HotEngine, SharedNothingEngine};
-use ultra_kv::infrastructure::protocol::V1_MAX_PIPELINE_OPS;
+use ultra_kv::infrastructure::protocol::V2_MAX_PIPELINE_OPS;
 use ultra_kv::interfaces::tcp::{
     SharedNothingServer, SharedNothingServerConfig, TcpKvServer, TcpServerConfig,
 };
@@ -244,7 +244,7 @@ async fn targeted_hot_server_uses_the_autonomous_dashmap_engine()
 }
 
 #[tokio::test]
-async fn targeted_hot_v1_pipeline_preserves_request_order_and_exact_values()
+async fn targeted_hot_v2_pipeline_preserves_request_order_and_exact_values()
 -> Result<(), Box<dyn std::error::Error>> {
     let engine = HotEngine::new(config(64, 1024 * 1024))?;
     let server = TcpKvServer::bind_with_config(
@@ -253,7 +253,7 @@ async fn targeted_hot_v1_pipeline_preserves_request_order_and_exact_values()
         EngineTarget::Hot,
         TcpServerConfig {
             metrics_enabled: true,
-            v1_pipeline_max_ops: 3,
+            v2_pipeline_max_ops: 3,
             ..TcpServerConfig::default()
         },
     )
@@ -296,28 +296,28 @@ async fn targeted_hot_v1_pipeline_preserves_request_order_and_exact_values()
     );
     assert!(matches!(
         client.execute_pipeline(&[], &mut responses).await,
-        Err(KvError::InvalidRequest("v1 pipeline must not be empty"))
+        Err(KvError::InvalidRequest("v2 pipeline must not be empty"))
     ));
     assert!(responses.is_empty());
-    let oversized = vec![EngineRequest::Ping; V1_MAX_PIPELINE_OPS + 1];
+    let oversized = vec![EngineRequest::Ping; V2_MAX_PIPELINE_OPS + 1];
     responses.push(EngineResponse::Pong);
     assert!(matches!(
         client
             .execute_pipeline(oversized.as_slice(), &mut responses)
             .await,
         Err(KvError::InvalidRequest(
-            "v1 pipeline exceeds the operation limit"
+            "v2 pipeline exceeds the operation limit"
         ))
     ));
     assert!(responses.is_empty());
     let stats = telemetry.snapshot();
     assert_eq!(stats.requests, requests.len() as u64);
-    assert_eq!(stats.v1_batch_operations, requests.len() as u64);
-    assert!(stats.v1_batches >= 2);
-    assert_eq!(stats.v1_batch_errors, 0);
-    assert!(stats.v1_batch_operations_max <= 3);
-    assert!(stats.v1_batch_bytes > 0);
-    assert!(stats.v1_batch_bytes_max > 0);
+    assert_eq!(stats.v2_batch_operations, requests.len() as u64);
+    assert!(stats.v2_batches >= 2);
+    assert_eq!(stats.v2_batch_errors, 0);
+    assert!(stats.v2_batch_operations_max <= 3);
+    assert!(stats.v2_batch_bytes > 0);
+    assert!(stats.v2_batch_bytes_max > 0);
     client.ping().await?;
 
     shutdown.cancel();
@@ -326,7 +326,7 @@ async fn targeted_hot_v1_pipeline_preserves_request_order_and_exact_values()
 }
 
 #[tokio::test]
-async fn native_v1_shared_nothing_routes_without_cross_thread_request_channels()
+async fn native_v2_shared_nothing_routes_without_cross_thread_request_channels()
 -> Result<(), Box<dyn std::error::Error>> {
     let endpoints = reserve_endpoints(2)?;
     let server = SharedNothingServer::start(
@@ -359,7 +359,7 @@ async fn native_v1_shared_nothing_routes_without_cross_thread_request_channels()
 
     let mut keys = [None, None];
     for sequence in 0_u64..10_000 {
-        let key = Bytes::from(format!("v1-key-{sequence}"));
+        let key = Bytes::from(format!("v2-key-{sequence}"));
         let shard = client.shard_for_key(&key);
         keys[shard].get_or_insert(key);
         if keys.iter().all(Option::is_some) {
@@ -380,13 +380,12 @@ async fn native_v1_shared_nothing_routes_without_cross_thread_request_channels()
     assert_eq!(client.stats().await?.items, 0);
     assert_eq!(client.detailed_stats().await?.disk_reads, 0);
 
-    let mut wrong_target = ShardedKvClient::connect(&endpoint_strings, EngineTarget::Warm).await?;
-    assert!(matches!(
-        wrong_target.ping().await,
-        Err(KvError::RemoteEngine { code: 1, .. })
-    ));
+    // Direct V2 endpoints infer the engine from the port; target is SDK routing metadata.
+    let mut alternate_route =
+        ShardedKvClient::connect(&endpoint_strings, EngineTarget::Warm).await?;
+    alternate_route.ping().await?;
 
-    drop(wrong_target);
+    drop(alternate_route);
     drop(client);
     tokio::task::spawn_blocking(move || server.shutdown()).await??;
     Ok(())

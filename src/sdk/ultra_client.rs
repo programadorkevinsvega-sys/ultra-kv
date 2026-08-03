@@ -109,6 +109,10 @@ enum EngineClientRoute {
         endpoint: String,
         target: EngineTarget,
     },
+    Gateway {
+        endpoint: String,
+        target: EngineTarget,
+    },
     Sharded {
         endpoints: Vec<String>,
         target: EngineTarget,
@@ -118,7 +122,9 @@ enum EngineClientRoute {
 impl EngineClientRoute {
     fn target(&self) -> EngineTarget {
         match self {
-            Self::Single { target, .. } | Self::Sharded { target, .. } => *target,
+            Self::Single { target, .. }
+            | Self::Gateway { target, .. }
+            | Self::Sharded { target, .. } => *target,
         }
     }
 
@@ -126,6 +132,9 @@ impl EngineClientRoute {
         match self {
             Self::Single { endpoint, target } => {
                 EngineClient::connect_single(endpoint, *target).await
+            }
+            Self::Gateway { endpoint, target } => {
+                EngineClient::connect_gateway(endpoint, *target).await
             }
             Self::Sharded { endpoints, target } => {
                 EngineClient::connect_sharded(endpoints, *target).await
@@ -227,6 +236,23 @@ impl EngineClientPool {
         Self::connect(
             EngineClientRoute::Sharded {
                 endpoints: endpoints.to_vec(),
+                target,
+            },
+            size,
+            acquire_timeout,
+        )
+        .await
+    }
+
+    pub async fn connect_gateway(
+        endpoint: &str,
+        target: EngineTarget,
+        size: usize,
+        acquire_timeout: Duration,
+    ) -> KvResult<Self> {
+        Self::connect(
+            EngineClientRoute::Gateway {
+                endpoint: endpoint.to_string(),
                 target,
             },
             size,
@@ -410,6 +436,13 @@ impl EngineClient {
             .map(Self::Sharded)
     }
 
+    pub async fn connect_gateway(addr: &str, target: EngineTarget) -> KvResult<Self> {
+        KvClient::connect_gateway(addr, target)
+            .await
+            .map(Box::new)
+            .map(Self::Single)
+    }
+
     pub fn target(&self) -> EngineTarget {
         match self {
             Self::Single(client) => client.target(),
@@ -431,10 +464,29 @@ impl EngineClient {
         }
     }
 
+    pub(crate) async fn set_ref(
+        &mut self,
+        key: &[u8],
+        value: &[u8],
+        ttl_ms: Option<u64>,
+    ) -> KvResult<()> {
+        match self {
+            Self::Single(client) => client.set_ref(key, value, ttl_ms).await,
+            Self::Sharded(client) => client.set_ref(key, value, ttl_ms).await,
+        }
+    }
+
     pub async fn get(&mut self, key: Bytes) -> KvResult<Option<Bytes>> {
         match self {
             Self::Single(client) => client.get(key).await,
             Self::Sharded(client) => client.get(key).await,
+        }
+    }
+
+    pub(crate) async fn get_ref(&mut self, key: &[u8]) -> KvResult<Option<Bytes>> {
+        match self {
+            Self::Single(client) => client.get_ref(key).await,
+            Self::Sharded(client) => client.get_ref(key).await,
         }
     }
 
@@ -445,10 +497,24 @@ impl EngineClient {
         }
     }
 
+    pub(crate) async fn del_ref(&mut self, key: &[u8]) -> KvResult<bool> {
+        match self {
+            Self::Single(client) => client.del_ref(key).await,
+            Self::Sharded(client) => client.del_ref(key).await,
+        }
+    }
+
     pub async fn exists(&mut self, key: Bytes) -> KvResult<bool> {
         match self {
             Self::Single(client) => client.exists(key).await,
             Self::Sharded(client) => client.exists(key).await,
+        }
+    }
+
+    pub(crate) async fn exists_ref(&mut self, key: &[u8]) -> KvResult<bool> {
+        match self {
+            Self::Single(client) => client.exists_ref(key).await,
+            Self::Sharded(client) => client.exists_ref(key).await,
         }
     }
 
@@ -535,31 +601,31 @@ impl UltraKvClient {
     async fn connect_unified(config: UltraKvClientConfig) -> KvResult<Self> {
         let size = config.pool_size_per_target;
         let acquire_timeout = config.pool_acquire_timeout;
-        let hot = EngineClientPool::connect_single(
+        let hot = EngineClientPool::connect_gateway(
             &config.unified_endpoint,
             EngineTarget::Hot,
             size,
             acquire_timeout,
         );
-        let shared = EngineClientPool::connect_single(
+        let shared = EngineClientPool::connect_gateway(
             &config.unified_endpoint,
             EngineTarget::SharedNothing,
             size,
             acquire_timeout,
         );
-        let warm = EngineClientPool::connect_single(
+        let warm = EngineClientPool::connect_gateway(
             &config.unified_endpoint,
             EngineTarget::Warm,
             size,
             acquire_timeout,
         );
-        let cold = EngineClientPool::connect_single(
+        let cold = EngineClientPool::connect_gateway(
             &config.unified_endpoint,
             EngineTarget::Cold,
             size,
             acquire_timeout,
         );
-        let persistent = EngineClientPool::connect_single(
+        let persistent = EngineClientPool::connect_gateway(
             &config.unified_endpoint,
             EngineTarget::Persistent,
             size,
@@ -628,59 +694,43 @@ mod tests {
     use std::io;
     use std::time::Duration;
 
-    use bytes::BytesMut;
-    use futures_util::{SinkExt, StreamExt};
+    use bytes::{Buf, BytesMut};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
-    use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
     use super::{EngineClientPool, SdkRoutingMode, UltraKvClientConfig, parse_endpoints};
     use crate::infrastructure::protocol::{
-        MAX_PROTOCOL_FRAME_BYTES, decode, decode_v1_envelope, encode_into, encode_v1_envelope,
+        V2Opcode, V2RequestMode, V2Status, try_decode_v2_request_header,
     };
-    use crate::interfaces::dto::engine_messages::{EngineRequest, EngineResponse};
+    use crate::interfaces::dto::v2_wire::append_v2_empty_response;
     use crate::shared::engine_target::EngineTarget;
     use crate::shared::error::KvError;
 
-    async fn receive_ping(framed: &mut Framed<TcpStream, LengthDelimitedCodec>) -> io::Result<u64> {
-        let frame = framed
-            .next()
-            .await
-            .ok_or_else(|| io::Error::other("SDK test backend connection closed"))??;
-        let envelope = decode_v1_envelope(frame.as_ref()).map_err(io::Error::other)?;
-        let request = decode::<EngineRequest>(envelope.payload).map_err(io::Error::other)?;
-        if envelope.target != EngineTarget::Hot || request != EngineRequest::Ping {
-            return Err(io::Error::other(
-                "SDK test backend received wrong target or request",
-            ));
+    async fn receive_ping(stream: &mut TcpStream, read_buffer: &mut BytesMut) -> io::Result<u64> {
+        loop {
+            if let Some(header) = try_decode_v2_request_header(read_buffer, V2RequestMode::Direct)
+                .map_err(io::Error::other)?
+                && header.frame_len <= read_buffer.len()
+            {
+                if header.target.is_some()
+                    || header.opcode != V2Opcode::Ping
+                    || header.payload_len != 0
+                {
+                    return Err(io::Error::other("SDK test backend received wrong request"));
+                }
+                read_buffer.advance(header.frame_len);
+                return Ok(header.request_id);
+            }
+            if stream.read_buf(read_buffer).await? == 0 {
+                return Err(io::Error::other("SDK test backend connection closed"));
+            }
         }
-        Ok(envelope.request_id)
     }
 
-    async fn send_pong(
-        framed: &mut Framed<TcpStream, LengthDelimitedCodec>,
-        request_id: u64,
-    ) -> io::Result<()> {
-        let mut payload = BytesMut::new();
+    async fn send_pong(stream: &mut TcpStream, request_id: u64) -> io::Result<()> {
         let mut frame = BytesMut::new();
-        encode_into(&EngineResponse::Pong, &mut payload).map_err(io::Error::other)?;
-        encode_v1_envelope(
-            EngineTarget::Hot,
-            request_id,
-            0,
-            payload.as_ref(),
-            &mut frame,
-        )
-        .map_err(io::Error::other)?;
-        framed.send(frame.freeze()).await
-    }
-
-    fn framed(stream: TcpStream) -> Framed<TcpStream, LengthDelimitedCodec> {
-        Framed::new(
-            stream,
-            LengthDelimitedCodec::builder()
-                .max_frame_length(MAX_PROTOCOL_FRAME_BYTES)
-                .new_codec(),
-        )
+        append_v2_empty_response(&mut frame, request_id, V2Status::Ok).map_err(io::Error::other)?;
+        stream.write_all(&frame).await
     }
 
     #[tokio::test]
@@ -689,14 +739,12 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = listener.local_addr()?.to_string();
         let backend = tokio::spawn(async move {
-            let (stream, peer) = listener.accept().await?;
-            let mut connection = framed(stream);
-            let request_id = receive_ping(&mut connection).await?;
-            send_pong(&mut connection, request_id)
-                .await
-                .map_err(|error| {
-                    io::Error::other(format!("SDK saturation backend {peer} failed: {error}"))
-                })
+            let (mut stream, peer) = listener.accept().await?;
+            let mut read_buffer = BytesMut::new();
+            let request_id = receive_ping(&mut stream, &mut read_buffer).await?;
+            send_pong(&mut stream, request_id).await.map_err(|error| {
+                io::Error::other(format!("SDK saturation backend {peer} failed: {error}"))
+            })
         });
         let pool = EngineClientPool::connect_single(
             &endpoint,
@@ -725,14 +773,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = listener.local_addr()?.to_string();
         let backend = tokio::spawn(async move {
-            let (first_stream, _) = listener.accept().await?;
-            let mut first = framed(first_stream);
-            receive_ping(&mut first).await?;
+            let (mut first, _) = listener.accept().await?;
+            let mut read_buffer = BytesMut::new();
+            receive_ping(&mut first, &mut read_buffer).await?;
             drop(first);
 
-            let (second_stream, _) = listener.accept().await?;
-            let mut second = framed(second_stream);
-            let request_id = receive_ping(&mut second).await?;
+            let (mut second, _) = listener.accept().await?;
+            read_buffer.clear();
+            let request_id = receive_ping(&mut second, &mut read_buffer).await?;
             send_pong(&mut second, request_id).await
         });
         let pool = EngineClientPool::connect_single(

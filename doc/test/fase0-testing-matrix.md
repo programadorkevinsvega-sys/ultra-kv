@@ -13,7 +13,7 @@ evidencia ejecutable.
 | Snapshot | Cubierta | Golden bytes en `tests/fase0_contract_snapshot.rs` |
 | Concurrencia Loom | Cubierta | Feature `loom-tests`, contador compartido real |
 | Mutation testing | Automatizada | `scripts/test_mutation.sh`, job semanal |
-| Fuzzing | Automatizada | `fuzz/fuzz_targets/protocol_v1_decode.rs` |
+| Fuzzing | Automatizada | `fuzz/fuzz_targets/protocol_v2_decode.rs` |
 | Miri | Cubierta en alcance | Fase 0 no introduce `unsafe`; direct I/O posterior se cubre en la matriz 4.1.D y el gate Miri pre-5 |
 | Contract testing | Cubierta | Roundtrip de todas las variantes y golden bytes |
 | Load/stress/soak | Automatizada | `scripts/test_load_profiles.sh` |

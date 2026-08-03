@@ -32,7 +32,7 @@ benchmark baseline. `ULTRA_KV_ENGINE` is still interpreted only in
 allowed in domain use cases, protocol DTOs, SDK command semantics, or benchmark
 scenarios.
 
-Shared components are the Native v1/Wincode contract, DTOs, errors, value model,
+Shared components are the Native v2/Direct Binary contract, DTOs, errors, value model,
 stable routing, configuration rules, telemetry names, benchmark framework, and
 HOT contract suite. Implementations remain independent:
 

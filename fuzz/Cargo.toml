@@ -23,6 +23,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "protocol_v2_decode"
+path = "fuzz_targets/protocol_v2_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bitcask_replay"
 path = "fuzz_targets/bitcask_replay.rs"
 test = false

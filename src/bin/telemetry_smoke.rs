@@ -62,15 +62,19 @@ async fn run_smoke(
 #[cfg(test)]
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
-    use bytes::Bytes;
-    use futures_util::{SinkExt, StreamExt};
+    use bytes::BytesMut;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
-    use tokio_util::codec::{Framed, LengthDelimitedCodec};
     use ultra_kv::infrastructure::protocol::{
-        decode, decode_v1_envelope, encode, encode_v1_envelope,
+        V2_DIRECT_REQUEST_HEADER_BYTES, V2Opcode, V2RequestMode, V2Status, parse_v2_set_payload,
+        try_decode_v2_request_header,
     };
-    use ultra_kv::{EngineErrorCode, EngineRequest, EngineResponse};
+    use ultra_kv::interfaces::dto::v2_wire::{
+        append_v2_empty_response, append_v2_error_response, append_v2_response,
+        append_v2_stats_response,
+    };
+    use ultra_kv::{EngineErrorCode, KvError, KvResult};
 
     use super::{
         DEFAULT_ADDR, DEFAULT_KEY_SUFFIX, PRIVATE_VALUE, SmokeConfig, run_from_args, run_smoke,
@@ -82,6 +86,19 @@ mod tests {
         UnexpectedGet,
         MissingDelete,
         FailAt(usize),
+    }
+
+    enum ScriptRequest<'payload> {
+        Ping,
+        Set {
+            key: &'payload [u8],
+            value: &'payload [u8],
+            ttl_ms: Option<u64>,
+        },
+        Get(&'payload [u8]),
+        Stats,
+        Del(&'payload [u8]),
+        Unsupported,
     }
 
     #[test]
@@ -98,8 +115,16 @@ mod tests {
 
         assert!(SmokeConfig::from_args(["a", "b", "c"].into_iter().map(str::to_string)).is_err());
 
-        let (response, terminal) = scripted_response(ScriptMode::Success, 0, EngineRequest::Stats);
-        assert!(matches!(response, EngineResponse::Error { .. }));
+        let mut response = BytesMut::new();
+        let terminal = append_scripted_response(
+            ScriptMode::Success,
+            0,
+            1,
+            ScriptRequest::Stats,
+            &mut response,
+        )
+        .expect("synthetic response");
+        assert_eq!(response[8], V2Status::Error as u8);
         assert!(terminal);
     }
 
@@ -176,25 +201,26 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?.to_string();
         let task = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await?;
-            let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
+            let (mut stream, _) = listener.accept().await?;
             let mut stage = 0usize;
 
-            while let Some(frame) = framed.next().await {
-                let frame = frame?;
-                let envelope = decode_v1_envelope(frame.as_ref())?;
-                let request = decode::<EngineRequest>(envelope.payload)?;
-                let (response, terminal) = scripted_response(mode, stage, request);
-                let payload = encode(&response)?;
-                let mut response_frame = bytes::BytesMut::new();
-                encode_v1_envelope(
-                    envelope.target,
-                    envelope.request_id,
-                    0,
-                    payload.as_ref(),
-                    &mut response_frame,
+            loop {
+                let mut header_bytes = [0_u8; V2_DIRECT_REQUEST_HEADER_BYTES];
+                stream.read_exact(&mut header_bytes).await?;
+                let header = try_decode_v2_request_header(&header_bytes, V2RequestMode::Direct)?
+                    .expect("complete native v2 request header");
+                let mut payload = vec![0_u8; header.payload_len];
+                stream.read_exact(&mut payload).await?;
+                let request = decode_script_request(header.opcode, &payload)?;
+                let mut response = BytesMut::new();
+                let terminal = append_scripted_response(
+                    mode,
+                    stage,
+                    header.request_id,
+                    request,
+                    &mut response,
                 )?;
-                framed.send(response_frame.freeze()).await?;
+                stream.write_all(&response).await?;
                 if terminal {
                     break;
                 }
@@ -205,11 +231,33 @@ mod tests {
         Ok((addr, task))
     }
 
-    fn scripted_response(
+    fn decode_script_request(opcode: V2Opcode, payload: &[u8]) -> KvResult<ScriptRequest<'_>> {
+        match opcode {
+            V2Opcode::Ping if payload.is_empty() => Ok(ScriptRequest::Ping),
+            V2Opcode::Set => {
+                let set = parse_v2_set_payload(payload)?;
+                Ok(ScriptRequest::Set {
+                    key: set.key,
+                    value: set.value,
+                    ttl_ms: set.ttl_ms,
+                })
+            }
+            V2Opcode::Get => Ok(ScriptRequest::Get(payload)),
+            V2Opcode::Stats if payload.is_empty() => Ok(ScriptRequest::Stats),
+            V2Opcode::Del => Ok(ScriptRequest::Del(payload)),
+            V2Opcode::Exists | V2Opcode::DetailedStats | V2Opcode::Ping | V2Opcode::Stats => {
+                Ok(ScriptRequest::Unsupported)
+            }
+        }
+    }
+
+    fn append_scripted_response(
         mode: ScriptMode,
         stage: usize,
-        request: EngineRequest,
-    ) -> (EngineResponse, bool) {
+        request_id: u64,
+        request: ScriptRequest<'_>,
+        output: &mut BytesMut,
+    ) -> KvResult<bool> {
         let expected_key = format!(
             "telemetry-smoke-{}",
             match mode {
@@ -220,61 +268,66 @@ mod tests {
             }
         );
         if matches!(mode, ScriptMode::FailAt(failing_stage) if stage == failing_stage) {
-            return (
-                EngineResponse::Error {
-                    code: EngineErrorCode::ENGINE_UNAVAILABLE,
+            append_v2_error_response(
+                output,
+                request_id,
+                &KvError::RemoteEngine {
+                    code: EngineErrorCode::ENGINE_UNAVAILABLE.as_u16(),
                     message: format!("injected telemetry smoke failure at stage {stage}"),
                 },
-                true,
-            );
+            )?;
+            return Ok(true);
         }
         match (stage, request) {
-            (0, EngineRequest::Ping) => (EngineResponse::Pong, false),
+            (0, ScriptRequest::Ping) => {
+                append_v2_empty_response(output, request_id, V2Status::Ok)?;
+                Ok(false)
+            }
             (
                 1,
-                EngineRequest::Set {
+                ScriptRequest::Set {
                     key,
                     value,
                     ttl_ms: None,
                 },
-            ) if key.as_ref() == expected_key.as_bytes() && value.as_ref() == PRIVATE_VALUE => {
-                (EngineResponse::Ack, false)
+            ) if key == expected_key.as_bytes() && value == PRIVATE_VALUE => {
+                append_v2_empty_response(output, request_id, V2Status::Ok)?;
+                Ok(false)
             }
-            (2, EngineRequest::Get { key }) if key.as_ref() == expected_key.as_bytes() => {
+            (2, ScriptRequest::Get(key)) if key == expected_key.as_bytes() => {
                 let value = match mode {
-                    ScriptMode::UnexpectedGet => Bytes::from_static(b"wrong"),
+                    ScriptMode::UnexpectedGet => b"wrong".as_slice(),
                     ScriptMode::Success | ScriptMode::MissingDelete | ScriptMode::FailAt(_) => {
-                        Bytes::from_static(PRIVATE_VALUE)
+                        PRIVATE_VALUE
                     }
                 };
-                (
-                    EngineResponse::Value {
-                        value: Some(value.into()),
-                    },
-                    matches!(mode, ScriptMode::UnexpectedGet),
-                )
+                append_v2_response(output, request_id, V2Status::Value, value)?;
+                Ok(matches!(mode, ScriptMode::UnexpectedGet))
             }
-            (3, EngineRequest::Stats) => (
-                EngineResponse::Stats {
-                    hits: 1,
-                    misses: 0,
-                    items: 1,
-                },
-                false,
-            ),
-            (4, EngineRequest::Del { key }) if key.as_ref() == expected_key.as_bytes() => (
-                EngineResponse::Deleted {
-                    existed: !matches!(mode, ScriptMode::MissingDelete),
-                },
-                true,
-            ),
-            _ => (
-                EngineResponse::Error {
-                    code: EngineErrorCode::INVALID_REQUEST,
-                    message: "unexpected synthetic request sequence".to_string(),
-                },
-                true,
-            ),
+            (3, ScriptRequest::Stats) => {
+                append_v2_stats_response(output, request_id, 1, 0, 1)?;
+                Ok(false)
+            }
+            (4, ScriptRequest::Del(key)) if key == expected_key.as_bytes() => {
+                let status = if matches!(mode, ScriptMode::MissingDelete) {
+                    V2Status::False
+                } else {
+                    V2Status::True
+                };
+                append_v2_empty_response(output, request_id, status)?;
+                Ok(true)
+            }
+            _ => {
+                append_v2_error_response(
+                    output,
+                    request_id,
+                    &KvError::RemoteEngine {
+                        code: EngineErrorCode::INVALID_REQUEST.as_u16(),
+                        message: "unexpected synthetic request sequence".to_string(),
+                    },
+                )?;
+                Ok(true)
+            }
         }
     }
 }

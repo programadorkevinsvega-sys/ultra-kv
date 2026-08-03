@@ -15,10 +15,11 @@ run_step "[mi1] inventory and public contract" '
 for file in \
   src/shared/engine_target.rs \
   src/interfaces/dto/engine_messages.rs \
-  src/infrastructure/protocol/v1_envelope.rs \
+  src/infrastructure/protocol/v2.rs \
+  src/interfaces/dto/v2_wire.rs \
   src/interfaces/tcp/server.rs \
   src/sdk/client.rs \
-  fuzz/fuzz_targets/protocol_v1_decode.rs \
+  fuzz/fuzz_targets/protocol_v2_decode.rs \
   scripts/test_mi1_fuzz.sh \
   scripts/test_mi1_mutation.sh \
   scripts/benchmark_mi1_mi2_hot.sh \
@@ -34,18 +35,25 @@ rg -q "BorrowedEngineRequest" src/lib.rs
 rg -q "KvClient" src/lib.rs
 '
 
-run_step "[mi1] isolation and stable envelope" '
+run_step "[mi1] isolation and stable V2 framing" '
 if rg -n "StorageClass|SetPolicy" \
   src/interfaces/dto/engine_messages.rs \
-  src/infrastructure/protocol/v1_envelope.rs >/dev/null; then
-  echo "protocol v1 foundation leaked storage-class semantics"
+  src/infrastructure/protocol/v2.rs >/dev/null; then
+  echo "protocol v2 foundation leaked storage-class semantics"
   exit 1
 fi
-rg -q "pub const V1_HEADER_BYTES: usize = 24" \
-  src/infrastructure/protocol/v1_envelope.rs
-rg -q "pub const V1_MAGIC.*UKV1" \
-  src/infrastructure/protocol/v1_envelope.rs
-rg -q "crc32fast::hash" src/infrastructure/protocol/v1_envelope.rs
+rg -q "pub const V2_DIRECT_REQUEST_HEADER_BYTES: usize = 13" \
+  src/infrastructure/protocol/v2.rs
+rg -q "pub const V2_GATEWAY_REQUEST_HEADER_BYTES: usize = 14" \
+  src/infrastructure/protocol/v2.rs
+rg -q "pub const V2_RESPONSE_HEADER_BYTES: usize = 13" \
+  src/infrastructure/protocol/v2.rs
+if rg -n "crc32fast|Wincode|EngineRequest|EngineResponse" \
+  src/infrastructure/protocol/v2.rs \
+  src/interfaces/tcp/server.rs >/dev/null; then
+  echo "active protocol V2 path contains a removed CRC/Wincode/DTO dependency"
+  exit 1
+fi
 '
 
 run_step "[mi1] format" 'cargo fmt --all -- --check'
@@ -57,25 +65,25 @@ cargo test --lib shared::engine_target::tests \
 cargo test --lib interfaces::dto::engine_messages::tests \
   -j "$ULTRA_KV_VERIFY_BUILD_JOBS"
 '
-run_step "[mi1] envelope property and boundary units" \
-  'cargo test --lib infrastructure::protocol::v1_envelope::tests \
+run_step "[mi1] V2 framing and boundary units" \
+  'cargo test --lib infrastructure::protocol::v2::tests \
     -j "$ULTRA_KV_VERIFY_BUILD_JOBS"'
-run_step "[mi1] Native v1 client units" \
+run_step "[mi1] Native v2 client units" \
   'cargo test --lib sdk::client::tests \
     -j "$ULTRA_KV_VERIFY_BUILD_JOBS"'
 run_step "[mi1] public protocol contract" \
   'cargo test --test mi1_protocol_contract \
     -j "$ULTRA_KV_VERIFY_BUILD_JOBS"'
-run_step "[mi1] Native v1 benchmark lifecycle" \
+run_step "[mi1] Native v2 benchmark lifecycle" \
   'cargo test --test benchmark_framework_e2e \
-    benchmark_main_binary_exercises_both_native_v1_hot_engines \
+    benchmark_main_binary_exercises_both_native_v2_hot_engines \
     -j "$ULTRA_KV_VERIFY_BUILD_JOBS" -- --exact'
-run_step "[mi1] Native v1 TCP server units" \
+run_step "[mi1] Native v2 TCP server units" \
   'cargo test --lib interfaces::tcp::server::tests \
     -j "$ULTRA_KV_VERIFY_BUILD_JOBS"'
 run_step "[mi1] zero-allocation borrowed routing" \
   'cargo test --test allocation_hot_path \
-    protocol_v1_borrowed_routing_has_zero_allocations_after_warmup \
+    protocol_v2_borrowed_routing_has_zero_allocations_after_warmup \
     -j "$ULTRA_KV_VERIFY_BUILD_JOBS" -- --exact'
 run_step "[mi1] clippy" \
   'cargo clippy --lib --test mi1_protocol_contract --test allocation_hot_path \

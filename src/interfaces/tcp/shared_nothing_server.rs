@@ -9,16 +9,16 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bytes::BytesMut;
+use bytes::{Buf, BytesMut};
+use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use futures_util::{SinkExt, StreamExt};
 use opentelemetry::metrics::{Counter, Gauge, Histogram, UpDownCounter};
 use opentelemetry::{KeyValue, global};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Builder;
 use tokio::task::LocalSet;
 use tokio::time::timeout;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, error, info, info_span, warn};
 
@@ -27,16 +27,20 @@ use crate::domain::ports::local_ram_engine::{
     LocalRamEngine, LocalRamEngineConfig, LocalRamEngineStats, LocalRamMemoryUsage,
 };
 use crate::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, PROTOCOL_ENVELOPE_RESERVE_BYTES, decode, decode_v1_envelope,
-    encode_into, encode_v1_envelope,
+    MAX_PROTOCOL_FRAME_BYTES, V2_DIRECT_REQUEST_HEADER_BYTES, V2_SET_PREFIX_BYTES, V2Opcode,
+    V2RequestMode, V2Status, parse_v2_set_payload, try_decode_v2_request_header,
 };
+#[cfg(test)]
 use crate::interfaces::dto::engine_messages::{
-    BorrowedEngineRequest, EngineErrorCode, EngineResponse, engine_error_response,
+    BorrowedEngineRequest, EngineResponse, engine_error_response,
 };
 use crate::interfaces::dto::messages::DetailedEngineStats;
+use crate::interfaces::dto::v2_wire::{
+    append_v2_detailed_stats_response, append_v2_empty_response, append_v2_error_response,
+    append_v2_response, append_v2_stats_response,
+};
 use crate::interfaces::tcp::server::{TCP_OPERATIONS, TCP_REQUEST_DURATION_BUCKETS_SECONDS};
 use crate::shared::capacity::{detect_memory_capacity, parse_byte_size, parse_memory_limit};
-use crate::shared::engine_target::EngineTarget;
 use crate::shared::environment::load_dotenv;
 use crate::shared::error::{KvError, KvResult};
 use crate::shared::sharding::{shard_byte_capacity, shard_capacity, stable_shard_index};
@@ -308,12 +312,16 @@ impl SharedNothingServerConfig {
                 "shared-nothing frame limit exceeds protocol bounds",
             ));
         }
-        let payload_limit = self
-            .max_frame_bytes
-            .saturating_sub(PROTOCOL_ENVELOPE_RESERVE_BYTES);
-        if self.max_key_bytes > payload_limit || self.max_value_bytes > payload_limit {
+        let maximum_set_frame = V2_DIRECT_REQUEST_HEADER_BYTES
+            .checked_add(V2_SET_PREFIX_BYTES)
+            .and_then(|bytes| bytes.checked_add(self.max_key_bytes))
+            .and_then(|bytes| bytes.checked_add(self.max_value_bytes))
+            .ok_or(KvError::InvalidConfig(
+                "shared-nothing native v2 request limits overflow usize",
+            ))?;
+        if maximum_set_frame > self.max_frame_bytes {
             return Err(KvError::InvalidConfig(
-                "shared-nothing key/value limits must fit in one frame",
+                "shared-nothing key/value limits must fit together in one native v2 SET frame",
             ));
         }
         LocalRamEngineConfig {
@@ -521,7 +529,7 @@ where
             max_connections = config.max_connections_per_shard,
             metrics_enabled = config.metrics_enabled,
             external_telemetry_enabled = config.external_telemetry_enabled,
-            protocol = "native_v1",
+            protocol = "native_v2",
             "shared-nothing shard listening"
         );
 
@@ -601,7 +609,7 @@ where
 }
 
 async fn handle_connection<E>(
-    stream: TcpStream,
+    mut stream: TcpStream,
     state: Rc<RefCell<E>>,
     config: SharedNothingConnectionConfig,
     otel: Option<Rc<SharedNothingOtelMetrics>>,
@@ -611,189 +619,261 @@ where
     E: LocalRamEngine + 'static,
 {
     stream.set_nodelay(true)?;
-    let codec = LengthDelimitedCodec::builder()
-        .max_frame_length(config.max_frame_bytes)
-        .new_codec();
-    let mut framed = Framed::new(stream, codec);
-    let mut out_buffer = BytesMut::with_capacity(2_048);
-    let mut envelope_buffer = BytesMut::with_capacity(2_048);
+    let mut read_buffer = BytesMut::with_capacity(8 * 1024);
+    let mut write_buffer = BytesMut::with_capacity(8 * 1024);
 
     loop {
-        let next_frame = tokio::select! {
-            _ = shutdown.cancelled() => return Ok(()),
-            result = timeout(config.idle_timeout, framed.next()) => result,
-        };
-        let frame = match next_frame {
-            Err(_) => {
-                if let Some(otel) = otel.as_ref() {
-                    otel.failure(1);
-                }
-                return Ok(());
-            }
-            Ok(None) => return Ok(()),
-            Ok(Some(Err(error))) => {
-                if let Some(otel) = otel.as_ref() {
-                    otel.failure(2);
-                }
-                return Err(error);
-            }
-            Ok(Some(Ok(frame))) => frame,
+        let Some(header) = read_shared_v2_frame(
+            &mut stream,
+            &mut read_buffer,
+            config,
+            otel.as_ref(),
+            &shutdown,
+        )
+        .await?
+        else {
+            return Ok(());
         };
         if let Some(otel) = otel.as_ref() {
-            otel.received(frame.len());
+            otel.received(header.frame_len);
         }
-        let mut buffers = SharedTargetedBuffers {
-            payload: &mut out_buffer,
-            envelope: &mut envelope_buffer,
-        };
-        process_targeted_frame(
-            &mut framed,
+        let payload = &read_buffer[V2_DIRECT_REQUEST_HEADER_BYTES..header.frame_len];
+        write_buffer.clear();
+        process_shared_v2_frame(
             &state,
             config,
             otel.as_ref(),
-            frame.as_ref(),
-            &mut buffers,
+            header.opcode,
+            header.request_id,
+            payload,
+            &mut write_buffer,
         )
         .await?;
+        read_buffer.advance(header.frame_len);
+        let write_result = timeout(config.io_timeout, stream.write_all(&write_buffer))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "response write timed out"))?;
+        if let Some(otel) = otel.as_ref() {
+            match &write_result {
+                Ok(()) => otel.sent(write_buffer.len()),
+                Err(error) => otel.failure(response_failure_kind(error)),
+            }
+        }
+        write_result?;
     }
 }
 
-struct SharedTargetedBuffers<'buffer> {
-    payload: &'buffer mut BytesMut,
-    envelope: &'buffer mut BytesMut,
+async fn read_shared_v2_frame(
+    stream: &mut TcpStream,
+    read_buffer: &mut BytesMut,
+    config: SharedNothingConnectionConfig,
+    otel: Option<&Rc<SharedNothingOtelMetrics>>,
+    shutdown: &CancellationToken,
+) -> io::Result<Option<crate::infrastructure::protocol::V2RequestHeader>> {
+    loop {
+        let header = try_decode_v2_request_header(read_buffer, V2RequestMode::Direct)
+            .map_err(io::Error::other)?;
+        if let Some(header) = header {
+            if header.frame_len > config.max_frame_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "shared-nothing native v2 frame exceeds configured limit",
+                ));
+            }
+            if header.frame_len <= read_buffer.len() {
+                return Ok(Some(header));
+            }
+        }
+        let read = tokio::select! {
+            _ = shutdown.cancelled() => return Ok(None),
+            result = timeout(config.idle_timeout, stream.read_buf(read_buffer)) => result,
+        };
+        match read {
+            Err(_) => {
+                if let Some(otel) = otel {
+                    otel.failure(FAILURE_TIMEOUT);
+                }
+                return Ok(None);
+            }
+            Ok(Ok(0)) if read_buffer.is_empty() => return Ok(None),
+            Ok(Ok(0)) => {
+                if let Some(otel) = otel {
+                    otel.failure(FAILURE_IO);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "shared-nothing connection closed with an incomplete native v2 frame",
+                ));
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => return Err(error),
+        }
+    }
 }
 
-async fn process_targeted_frame<E>(
-    framed: &mut Framed<TcpStream, LengthDelimitedCodec>,
+async fn process_shared_v2_frame<E>(
     state: &Rc<RefCell<E>>,
     config: SharedNothingConnectionConfig,
     otel: Option<&Rc<SharedNothingOtelMetrics>>,
-    frame: &[u8],
-    buffers: &mut SharedTargetedBuffers<'_>,
+    opcode: V2Opcode,
+    request_id: u64,
+    payload: &[u8],
+    output: &mut BytesMut,
 ) -> io::Result<()>
 where
     E: LocalRamEngine + 'static,
 {
-    let envelope = match decode_v1_envelope(frame) {
-        Ok(envelope) => envelope,
-        Err(error) => {
-            if let Some(otel) = otel {
-                otel.failure(0);
-            }
-            warn!(error = %error, "invalid shared-nothing v1 envelope");
-            return Err(io::Error::new(io::ErrorKind::InvalidData, error));
-        }
-    };
-    if envelope.target != EngineTarget::SharedNothing {
-        if let Some(otel) = otel {
-            otel.failure(0);
-        }
-        return send_targeted_response(
-            framed,
-            buffers.payload,
-            buffers.envelope,
-            envelope.target,
-            envelope.request_id,
-            EngineResponse::Error {
-                code: EngineErrorCode::TARGET_MISMATCH,
-                message: "endpoint serves only shared_nothing".to_string(),
-            },
-            config.io_timeout,
-        )
-        .await
-        .map(|bytes| {
-            if let Some(otel) = otel {
-                otel.sent(bytes);
-            }
-        });
-    }
-
-    let request = match decode::<BorrowedEngineRequest<'_>>(envelope.payload) {
-        Ok(request) => request,
-        Err(error) => {
-            if let Some(otel) = otel {
-                otel.failure(0);
-            }
-            warn!(error = %error, "invalid shared-nothing v1 payload");
-            let bytes = send_targeted_response(
-                framed,
-                buffers.payload,
-                buffers.envelope,
-                EngineTarget::SharedNothing,
-                envelope.request_id,
-                EngineResponse::Error {
-                    code: EngineErrorCode::PROTOCOL,
-                    message: "invalid protocol payload".to_string(),
-                },
-                config.io_timeout,
-            )
-            .await?;
-            if let Some(otel) = otel {
-                otel.sent(bytes);
-            }
-            return Ok(());
-        }
-    };
-
-    let operation_index = engine_operation_index(&request);
+    let operation_index = v2_operation_index(opcode);
     let operation = TCP_OPERATIONS[operation_index];
     let request_started = otel.map(|_| Instant::now());
     let span = config.external_telemetry_enabled.then(|| {
         info_span!(
             "shared_nothing.request",
-            request_id = envelope.request_id,
+            request_id,
             operation,
             result = tracing::field::Empty
         )
     });
-    let response = if let Some(span) = span.as_ref() {
-        async {
-            execute_engine_request(
-                &mut *state.borrow_mut(),
-                request,
-                config.shard,
-                config.shard_count,
-            )
-        }
-        .instrument(span.clone())
-        .await
-    } else {
-        execute_engine_request(
+    let execute = async {
+        execute_shared_v2_request(
             &mut *state.borrow_mut(),
-            request,
+            opcode,
+            payload,
+            request_id,
+            output,
             config.shard,
             config.shard_count,
         )
     };
+    let response_failed = if let Some(span) = span.as_ref() {
+        execute.instrument(span.clone()).await
+    } else {
+        execute.await
+    }
+    .map_err(io::Error::other)?;
     if let Some(otel) = otel {
         otel.observe_memory(state.borrow().memory_usage());
     }
-    let response_failed = matches!(response, EngineResponse::Error { .. });
-    let send_result = send_targeted_response(
-        framed,
-        buffers.payload,
-        buffers.envelope,
-        EngineTarget::SharedNothing,
-        envelope.request_id,
-        response,
-        config.io_timeout,
-    )
-    .await;
-    if let Some(otel) = otel {
-        match &send_result {
-            Ok(bytes) => otel.sent(*bytes),
-            Err(error) => otel.failure(response_failure_kind(error)),
-        }
-    }
-    let failed = response_failed || send_result.is_err();
     if let Some(span) = span {
-        span.record("result", if failed { "error" } else { "success" });
+        span.record("result", if response_failed { "error" } else { "success" });
     }
     if let (Some(otel), Some(started)) = (otel, request_started) {
-        otel.observe(operation_index, started.elapsed(), failed);
+        otel.observe(operation_index, started.elapsed(), response_failed);
     }
-    send_result?;
     Ok(())
+}
+
+fn execute_shared_v2_request(
+    engine: &mut impl LocalRamEngine,
+    opcode: V2Opcode,
+    payload: &[u8],
+    request_id: u64,
+    output: &mut BytesMut,
+    shard: usize,
+    shard_count: usize,
+) -> KvResult<bool> {
+    let set = if opcode == V2Opcode::Set {
+        match parse_v2_set_payload(payload) {
+            Ok(set) => Some(set),
+            Err(error) => return append_shared_engine_error(output, request_id, &error),
+        }
+    } else {
+        None
+    };
+    let request_key = match opcode {
+        V2Opcode::Get | V2Opcode::Del | V2Opcode::Exists => Some(payload),
+        V2Opcode::Set => set.as_ref().map(|set| set.key),
+        V2Opcode::Ping | V2Opcode::Stats | V2Opcode::DetailedStats => {
+            if payload.is_empty() {
+                None
+            } else {
+                return append_shared_engine_error(
+                    output,
+                    request_id,
+                    &KvError::Protocol("native v2 operation requires an empty payload"),
+                );
+            }
+        }
+    };
+    if request_key
+        .is_some_and(|key| stable_shard_index(key, shard_count).is_none_or(|owner| owner != shard))
+    {
+        append_v2_error_response(
+            output,
+            request_id,
+            &KvError::InvalidRequest("key does not belong to this shared-nothing shard"),
+        )?;
+        return Ok(true);
+    }
+    let encoded = match opcode {
+        V2Opcode::Ping => append_v2_empty_response(output, request_id, V2Status::Ok),
+        V2Opcode::Get => match engine.get(payload, now_ms()) {
+            Ok(Some(value)) => append_v2_response(output, request_id, V2Status::Value, &value),
+            Ok(None) => append_v2_empty_response(output, request_id, V2Status::NotFound),
+            Err(error) => return append_shared_engine_error(output, request_id, &error),
+        },
+        V2Opcode::Set => {
+            let set = set.ok_or(KvError::Protocol("native v2 SET payload was not decoded"))?;
+            match engine.set(set.key, set.value, set.ttl_ms, StorageClass::Hot, now_ms()) {
+                Ok(()) => append_v2_empty_response(output, request_id, V2Status::Ok),
+                Err(error) => return append_shared_engine_error(output, request_id, &error),
+            }
+        }
+        V2Opcode::Del => match engine.delete(payload, now_ms()) {
+            Ok(existed) => append_v2_empty_response(
+                output,
+                request_id,
+                if existed {
+                    V2Status::True
+                } else {
+                    V2Status::False
+                },
+            ),
+            Err(error) => return append_shared_engine_error(output, request_id, &error),
+        },
+        V2Opcode::Exists => match engine.set_policy(payload, StorageClass::Hot, now_ms()) {
+            Ok(exists) => append_v2_empty_response(
+                output,
+                request_id,
+                if exists {
+                    V2Status::True
+                } else {
+                    V2Status::False
+                },
+            ),
+            Err(error) => return append_shared_engine_error(output, request_id, &error),
+        },
+        V2Opcode::Stats => {
+            let stats = engine.stats(now_ms());
+            append_v2_stats_response(output, request_id, stats.hits, stats.misses, stats.items)
+        }
+        V2Opcode::DetailedStats => append_v2_detailed_stats_response(
+            output,
+            request_id,
+            &detailed_stats(engine.stats(now_ms())),
+        ),
+    };
+    encoded.map(|_| false)
+}
+
+fn append_shared_engine_error(
+    output: &mut BytesMut,
+    request_id: u64,
+    error: &KvError,
+) -> KvResult<bool> {
+    append_v2_error_response(output, request_id, error).map(|_| true)
+}
+
+fn v2_operation_index(opcode: V2Opcode) -> usize {
+    match opcode {
+        V2Opcode::Ping => 0,
+        V2Opcode::Get => 1,
+        V2Opcode::Set => 2,
+        V2Opcode::Del => 3,
+        V2Opcode::Exists => 4,
+        V2Opcode::Stats => 6,
+        V2Opcode::DetailedStats => 7,
+    }
 }
 
 fn response_failure_kind(error: &io::Error) -> usize {
@@ -804,6 +884,7 @@ fn response_failure_kind(error: &io::Error) -> usize {
     }
 }
 
+#[cfg(test)]
 fn execute_engine_request(
     engine: &mut impl LocalRamEngine,
     request: BorrowedEngineRequest<'_>,
@@ -855,6 +936,7 @@ fn execute_engine_request(
     }
 }
 
+#[cfg(test)]
 fn engine_request_key<'a>(request: &'a BorrowedEngineRequest<'a>) -> Option<&'a [u8]> {
     match request {
         BorrowedEngineRequest::Get { key }
@@ -878,6 +960,7 @@ fn detailed_stats(stats: LocalRamEngineStats) -> DetailedEngineStats {
     }
 }
 
+#[cfg(test)]
 fn engine_operation_index(request: &BorrowedEngineRequest<'_>) -> usize {
     match request {
         BorrowedEngineRequest::Ping => 0,
@@ -888,32 +971,6 @@ fn engine_operation_index(request: &BorrowedEngineRequest<'_>) -> usize {
         BorrowedEngineRequest::Stats => 6,
         BorrowedEngineRequest::DetailedStats => 7,
     }
-}
-
-async fn send_targeted_response(
-    framed: &mut Framed<TcpStream, LengthDelimitedCodec>,
-    payload_buffer: &mut BytesMut,
-    envelope_buffer: &mut BytesMut,
-    target: EngineTarget,
-    request_id: u64,
-    response: EngineResponse,
-    io_timeout: Duration,
-) -> io::Result<usize> {
-    encode_into(&response, payload_buffer).map_err(io::Error::other)?;
-    encode_v1_envelope(
-        target,
-        request_id,
-        0,
-        payload_buffer.as_ref(),
-        envelope_buffer,
-    )
-    .map_err(io::Error::other)?;
-    let encoded = envelope_buffer.split().freeze();
-    let encoded_bytes = encoded.len();
-    timeout(io_timeout, framed.send(encoded))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "response write timed out"))??;
-    Ok(encoded_bytes)
 }
 
 fn now_ms() -> u64 {

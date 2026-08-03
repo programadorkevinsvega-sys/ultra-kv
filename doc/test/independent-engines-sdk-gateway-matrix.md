@@ -6,7 +6,7 @@ are green. Canonical coverage and the remaining deep gates are not current.
 
 | Requirement | Planned production scope | Required automated evidence | Required telemetry |
 |---|---|---|---|
-| Stable target IDs and protocol version | Native v1 header and DTO | golden snapshots, round-trip, unknown version/target, fuzz, mutation | protocol errors by bounded code |
+| Stable target IDs and endpoint protocol contract | Native v2 direct/gateway headers and opcodes | golden bytes, round-trip, unknown opcode/target, fuzz, mutation | protocol errors by bounded code |
 | Borrowed routing without payload copies | protocol frame parser, UnifiedGateway | allocation test, malformed/truncated/oversized frames | decode latency and failures |
 | HOT isolation | HotEngine process and compact record | common contract, zero disk I/O, TTL, capacity, Loom/Miri where applicable | RED plus RAM/CPU/capacity USE |
 | Shared-Nothing isolation | owner-thread shards and dedicated target | stable routing, misrouting, per-shard limits, startup/shutdown and saturation | RED plus per-shard RAM/CPU/capacity USE |
@@ -20,7 +20,7 @@ are green. Canonical coverage and the remaining deep gates are not current.
 | No implicit fallback | SDK, gateway and every engine | backend unavailable and duplicate-key namespace tests | typed target-unavailable errors |
 | Explicit migration only | future SDK workflow | copy/verify/delete, interruption and idempotency | migration state and failures |
 | Opt-in observability | every service | disabled-path allocation/task tests and enabled E2E | OTEL, Prometheus, Tempo, Loki, Grafana |
-| Security boundary | gateway and direct endpoints | auth, capability, CRC, limits, rate control and secrets gates | rejected auth/rate events without secrets |
+| Security boundary | gateway and direct endpoints | auth, capability, TLS, limits, rate control and secrets gates | rejected auth/rate events without secrets |
 
 ## Per-Phase Gates
 
@@ -46,11 +46,11 @@ Current evidence:
 - `artifacts/verify/mi0-independent-engines/latest.json`: `ok`.
 - `artifacts/verify/mi1-protocol-foundation/latest.json`: `ok`, 25 passed,
   0 failed and zero allocations in borrowed v2 routing after warm-up.
-- `fuzz/fuzz_targets/protocol_v1_decode.rs`: build verified; timed fuzz
+- `fuzz/fuzz_targets/protocol_v2_decode.rs`: build verified; timed fuzz
   execution remains pending.
 - `artifacts/verify/mi2-hot-engine/latest.json`: `ok`, 22 passed, 0 failed,
   compact records without stored class metadata, structural disk isolation,
-  deployable DashMap/Shared-Nothing v2 process lifecycles, v1 compatibility
+  deployable DashMap/Shared-Nothing v2 process lifecycles, legacy v1 codec compatibility
   and zero-allocation autonomous DashMap GET.
 - `artifacts/verify/mi1-mutation/latest.json`: `ok`, zero surviving mutants in
   its recorded scope.

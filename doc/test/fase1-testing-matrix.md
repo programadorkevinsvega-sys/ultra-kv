@@ -15,7 +15,7 @@ ejecutable.
 | Snapshot/contrato | Cubierta | Golden Bincode de todas las variantes |
 | Concurrencia | Cubierta | 16 clientes TCP, 1.024 requests y Loom de atomicos |
 | Mutation testing | Automatizada | `scripts/test_fase1_mutation.sh` |
-| Fuzzing | Automatizada | `protocol_v1_decode` sobre envelope, request borrowed y response |
+| Fuzzing | Automatizada | `protocol_v2_decode` sobre cabeceras directas/gateway, SET prestado y respuestas |
 | Miri | Cubierta en alcance | Fase 1 no introduce `unsafe`; direct I/O posterior se valida en 4.1.D y pre-5 |
 | Load/stress/soak | Automatizada | Smoke TCP + `scripts/test_load_profiles.sh` |
 | Chaos/fallos | Cubierta | Desconexion, frame excesivo, capacidad, idle y shutdown |

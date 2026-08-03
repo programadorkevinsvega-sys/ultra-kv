@@ -146,7 +146,7 @@ async fn benchmark_main_binary_executes_hybrid_warmup_and_measurement()
 }
 
 #[tokio::test]
-async fn benchmark_main_binary_exercises_both_native_v1_hot_engines()
+async fn benchmark_main_binary_exercises_both_native_v2_hot_engines()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let data_root = temp.path().join("data");
@@ -199,7 +199,7 @@ async fn benchmark_main_binary_exercises_both_native_v1_hot_engines()
         report["runs"]
             .as_array()
             .is_some_and(|runs| runs.iter().all(|run| {
-                run["protocol"] == "UltraKV Native v1/Wincode"
+                run["protocol"] == "UltraKV Native v2/Direct Binary"
                     && run["failed_ops"] == 0
                     && run["engine"]
                         .as_str()

@@ -32,7 +32,7 @@ reiniciar un contenedor.
 `--concurrency N` significa N tareas Tokio, N conexiones TCP persistentes y
 como máximo N operaciones simultáneas. No hay pipelining: cada conexión espera
 la respuesta antes de enviar la operación siguiente. Estas comparaciones son
-end-to-end: UltraKV Native/Wincode contra RESP; no aíslan por sí solas el
+end-to-end: UltraKV Native v2/Direct Binary contra RESP; no aíslan por sí solas el
 rendimiento interno de los motores.
 
 ## Observabilidad opcional
@@ -92,12 +92,11 @@ carga. `CPU %` es porcentaje de toda la capacidad lógica del host y
 
 ### RAM: GET
 
-`ultrakv_ram` conserva su identificador histórico dentro del runner. La variable
-`ULTRA_KV_BENCH_TARGETED_HOT=true` obliga a iniciar el `HotEngine` oficial con
-protocolo v2; sin ella se mide el baseline histórico KvUseCase/DashMap.
+`ultrakv_ram` conserva su identificador histórico dentro del runner, pero siempre
+inicia el `HotEngine` oficial con protocolo nativo v2.
 
 ```bash
-ULTRA_KV_BENCH_TARGETED_HOT=true cargo run --release -- benchmark \
+cargo run --release -- benchmark \
   --engines ultrakv_ram,redis_memory \
   --scenarios get \
   --dataset 16384 \
@@ -114,17 +113,15 @@ ULTRA_KV_BENCH_TARGETED_HOT=true cargo run --release -- benchmark \
 
 ### A/B RAM: DashMap contra servidor shared-nothing
 
-Ambos son motores oficiales. `ultrakv_ram` ejecuta `KvUseCase` + DashMap con
-HOT/WARM/COLD/PERSISTENT cuando no se activa el modo targeted; con
-`ULTRA_KV_BENCH_TARGETED_HOT=true` ejecuta el `HotEngine` oficial.
-`ultrakv_ram_shared_nothing` ejecuta RAM/HOT con un
+Ambos son motores oficiales. `ultrakv_ram` ejecuta el `HotEngine` oficial con
+DashMap y protocolo nativo v2. `ultrakv_ram_shared_nothing` ejecuta RAM/HOT con un
 hilo, runtime, listener y `HashMap` por shard. `ShardedKvClient` enruta por hash
 estable, conserva una conexión por shard y el servidor rechaza claves enviadas
 al propietario incorrecto. No hay MPSC ni oneshot por operación. Ajusta
 `ULTRA_KV_SHARED_NOTHING_SHARDS` en `.env` antes de medir.
 
 ```bash
-ULTRA_KV_BENCH_TARGETED_HOT=true cargo run --release -- benchmark \
+cargo run --release -- benchmark \
   --engines ultrakv_ram,ultrakv_ram_shared_nothing \
   --scenarios get,put,mixed \
   --dataset 16384 \

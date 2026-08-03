@@ -50,6 +50,7 @@ where
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn encoded_size<T>(value: &T) -> KvResult<usize>
 where
     T: SchemaWrite<ProtocolConfig, Src = T> + ?Sized,
@@ -57,6 +58,7 @@ where
     T::size_of(value).map_err(KvError::from)
 }
 
+#[cfg(test)]
 pub(crate) fn encode_append_into<T>(
     value: &T,
     out: &mut BytesMut,

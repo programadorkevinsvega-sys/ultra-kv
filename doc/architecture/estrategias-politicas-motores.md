@@ -14,7 +14,7 @@
 - **Perfil de benchmark:** mide una capacidad; no añade motores productivos.
 
 ```text
-Cliente -> SDK -> target v2 -> motor propietario -> RAM o Bitcask privado
+Cliente -> SDK -> frame Native v2 -> motor propietario -> RAM o Bitcask privado
 ```
 
 ## Motores de ejecución
@@ -43,7 +43,7 @@ Cliente -> SDK -> target v2 -> motor propietario -> RAM o Bitcask privado
 | SHARED_NOTHING | `ULTRA_KV_SHARED_NOTHING_ENDPOINTS` | `127.0.0.1:6400` a `127.0.0.1:6403` |
 
 Con `ULTRA_KV_ENGINE=all` se abren simultáneamente los cinco motores y el
-gateway. El endpoint `6390` recibe el mismo protocolo Native v1 y dirige cada operación
+gateway. El endpoint `6390` recibe el mismo protocolo Native v2 y dirige cada operación
 según su `target`; no almacena datos ni sustituye al endpoint propietario.
 
 El perfil oficial combina `ULTRA_KV_RUNTIME_WORKER_THREADS=auto` con
@@ -77,20 +77,20 @@ cuando todas las claves son permanentes. GET, SET, DELETE y EXISTS son futuros
 inmediatos: SET reserva entradas y bytes mediante CAS, conserva el lock de shard
 de DashMap y nunca espera un mutex global. El servidor omite el temporizador de
 ejecución de esas operaciones CPU-only, pero mantiene los deadlines de lectura
-y escritura TCP. Los buffers de serialización y framing se reutilizan por
-conexión y la capacidad no se transfiere ni descarta en cada respuesta. La
+y escritura TCP. Los buffers de framing se reutilizan por conexión y la
+capacidad no se transfiere ni descarta en cada respuesta. La
 tabla guarda `DashMap<PackedHotKey, ()>`: la clave y los metadatos viven en un
 bloque de control intrusivo, mientras el payload usa una asignación de tamaño
 exacto. Para valores de 256 bytes esto evita elevar el payload a la clase de
 320 bytes del allocator al concatenarle la clave. GET incrementa el contador
-de referencias del bloque, devuelve `EngineValue` sin copiar y conserva la
-codificación wire histórica de `Bytes`. El binario usa el backend v2 soportado
+de referencias del bloque, devuelve `EngineValue` sin copiar y lo escribe en
+la respuesta V2 sin copiar el payload. El binario usa el backend v2 soportado
 por `mimalloc` y HOT crea una potencia de dos de shards equivalente al
 paralelismo lógico disponible, con mínimo dos. Esto evita el multiplicador
 predeterminado de cuatro shards por CPU de DashMap y el redondeo de cada tabla
 interna a clases de asignación sobredimensionadas.
 
-El transporte Native v1 drena únicamente frames ya disponibles y acumula respuestas
+El transporte Native v2 drena únicamente frames ya disponibles y acumula respuestas
 en orden hasta el primer límite de operaciones, bytes, tiempo o `WouldBlock`.
 Entonces realiza un solo `flush`; no existe una ruta de compatibilidad paralela.
 HOT conserva DashMap compartido y no usa `LocalSet`: convertir sus conexiones
@@ -108,15 +108,20 @@ motores.
 
 ### Contrato común
 
-`KvEngine` define la semántica interna estática. El contrato público Native v1 usa
-`EngineRequest` y una cabecera `UKV1` con target y `request_id`; no expone
-`StorageClass` ni `SET_POLICY`. Cada endpoint valida su target y el gateway lo
-enruta. `UltraKvClient` ofrece `hot`, `shared_nothing`, `warm`, `cold` y
-`persistent` mediante pools bounded independientes.
+`KvEngine` define la semántica interna estática. Native v2 usa opcodes fijos,
+`request_id` y payloads binarios directos; no usa Wincode, CRC ni construye
+`EngineRequest`/`EngineResponse` en el hot path. GET, DEL y EXISTS entregan al
+motor slices prestados del buffer de conexión. SET separa `key` y `value` como
+slices prestados después de leer su prefijo fijo. Los endpoints directos
+infieren el motor por puerto y omiten `target`; sólo el gateway recibe
+`target:u8` y lo enruta. El protocolo no expone `StorageClass` ni
+`SET_POLICY`. `UltraKvClient` ofrece `hot`, `shared_nothing`, `warm`, `cold` y
+`persistent` mediante pools bounded independientes. Los DTO públicos se
+conservan únicamente en los bordes semánticos y de batch del SDK.
 
 No hay `Box<dyn Engine>`, futuros boxed, fallback, lookup cruzado ni selección
 de motor dentro de las implementaciones. Todos los endpoints oficiales usan el
-único protocolo Native v1.
+único protocolo Native v2.
 
 ## Garantías por motor
 
@@ -268,7 +273,7 @@ de operación o una escritura ausente/corrupta invalida el caso.
 
 ## Estado de implementación y cierre
 
-Los cinco motores, protocolo Native v1, SDK agregado, gateway, pipeline, Bitcask,
+Los cinco motores, protocolo Native v2, SDK agregado, gateway, pipeline, Bitcask,
 POSIX y direct I/O están implementados. `ULTRA_KV_ENGINE=all` y el E2E focal
 demuestran uso simultáneo sin estado cruzado. El cierre indica que el alcance
 superó todos sus gates y conserva evidencia vigente; implementación no equivale
@@ -279,7 +284,7 @@ a recertificación.
   compactos y procesos/endpoints distintos.
 - WarmEngine, ColdEngine y PersistentEngine tienen estado, Bitcask, pipeline,
   directorio, endpoint y shutdown propios; falta su certificación profunda.
-- El protocolo Native v1 tiene cinco targets. El último artefacto MI.1 mutation reporta
+- El protocolo Native v2 tiene cinco targets. El último artefacto MI.1 mutation reporta
   cero sobrevivientes; faltan cobertura vigente, fuzz y overhead para cerrar.
 - `UltraKvClient` mantiene cinco pools bounded y el gateway otros cinco pools
   aislados. Saturación, reconexión, namespace y direct/unified tienen tests

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -17,6 +17,11 @@ use ultra_kv::domain::ports::cache_repository::CacheRepository;
 use ultra_kv::domain::services::{DefaultStoragePolicy, StoragePolicy};
 use ultra_kv::infrastructure::disk::BitcaskDiskRepository;
 use ultra_kv::infrastructure::memory::DashMapCacheRepository;
+use ultra_kv::infrastructure::protocol::{
+    V2_RESPONSE_HEADER_BYTES, V2Opcode, V2RequestMode, V2Status, append_v2_request_header,
+    try_decode_v2_response_header,
+};
+use ultra_kv::interfaces::dto::v2_wire::decode_v2_error_payload;
 use ultra_kv::interfaces::tcp::{TcpKvServer, TcpServerConfig, TcpServerStats, TcpServerTelemetry};
 use ultra_kv::sdk::client::KvClient;
 use ultra_kv::{EngineTarget, HybridCacheConfig, KvLimits, KvUseCase};
@@ -51,9 +56,9 @@ impl RunningServer {
             tcp_idle_timeout_ms: tcp.idle_timeout.as_millis() as u64,
             tcp_io_timeout_ms: tcp.io_timeout.as_millis() as u64,
             shutdown_grace_ms: tcp.shutdown_grace.as_millis() as u64,
-            tcp_v1_pipeline_max_ops: tcp.v1_pipeline_max_ops,
-            tcp_v1_pipeline_max_bytes: tcp.v1_pipeline_max_bytes,
-            tcp_v1_pipeline_max_micros: tcp.v1_pipeline_max_duration.as_micros() as u64,
+            tcp_v2_pipeline_max_ops: tcp.v2_pipeline_max_ops,
+            tcp_v2_pipeline_max_bytes: tcp.v2_pipeline_max_bytes,
+            tcp_v2_pipeline_max_micros: tcp.v2_pipeline_max_duration.as_micros() as u64,
             tcp_busy_poll_micros: tcp.busy_poll_duration.as_micros() as u64,
             cache_max_entries: 4_096,
             cache_memory_limit_bytes: u64::MAX,
@@ -159,9 +164,9 @@ fn tcp_config() -> TcpServerConfig {
         idle_timeout: Duration::from_secs(5),
         io_timeout: Duration::from_secs(2),
         shutdown_grace: Duration::from_secs(1),
-        v1_pipeline_max_ops: 64,
-        v1_pipeline_max_bytes: 16 * 1024 * 1024,
-        v1_pipeline_max_duration: Duration::from_millis(1),
+        v2_pipeline_max_ops: 64,
+        v2_pipeline_max_bytes: 16 * 1024 * 1024,
+        v2_pipeline_max_duration: Duration::from_millis(1),
         busy_poll_duration: Duration::ZERO,
         metrics_enabled: true,
         external_telemetry_enabled: false,
@@ -239,6 +244,44 @@ async fn request_limits_reject_invalid_input_and_preserve_connection()
 }
 
 #[tokio::test]
+async fn malformed_v2_payload_returns_typed_error_and_preserves_connection()
+-> Result<(), Box<dyn std::error::Error>> {
+    let server = RunningServer::start(8, 16, 100, tcp_config()).await?;
+    let mut stream = TcpStream::connect(&server.addr).await?;
+
+    let mut request = BytesMut::new();
+    append_v2_request_header(&mut request, V2RequestMode::Direct, V2Opcode::Ping, 1, 1)?;
+    request.extend_from_slice(&[0xff]);
+    stream.write_all(&request).await?;
+
+    let mut response_header = [0_u8; V2_RESPONSE_HEADER_BYTES];
+    stream.read_exact(&mut response_header).await?;
+    let response = try_decode_v2_response_header(&response_header)?.ok_or("missing V2 header")?;
+    assert_eq!(response.request_id, 1);
+    assert_eq!(response.status, V2Status::Error);
+    let mut error_payload = vec![0_u8; response.payload_len];
+    stream.read_exact(&mut error_payload).await?;
+    assert!(matches!(
+        decode_v2_error_payload(&error_payload),
+        Ok(ultra_kv::KvError::RemoteEngine { code: 7, .. })
+    ));
+
+    request.clear();
+    append_v2_request_header(&mut request, V2RequestMode::Direct, V2Opcode::Ping, 2, 0)?;
+    stream.write_all(&request).await?;
+    stream.read_exact(&mut response_header).await?;
+    let response = try_decode_v2_response_header(&response_header)?.ok_or("missing V2 header")?;
+    assert_eq!(response.request_id, 2);
+    assert_eq!(response.status, V2Status::Ok);
+    assert_eq!(response.payload_len, 0);
+
+    let stats = server.stop().await?;
+    assert_eq!(stats.requests, 2);
+    assert_eq!(stats.request_errors, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn oversized_legacy_record_is_not_returned_after_limit_reduction()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -309,7 +352,9 @@ async fn oversized_frame_closes_only_the_offending_connection()
     config.max_frame_bytes = 256;
     let server = RunningServer::start(64, 64, 1_000, config).await?;
     let mut stream = TcpStream::connect(&server.addr).await?;
-    stream.write_all(&257u32.to_be_bytes()).await?;
+    let mut header = BytesMut::new();
+    append_v2_request_header(&mut header, V2RequestMode::Direct, V2Opcode::Get, 1, 257)?;
+    stream.write_all(&header).await?;
 
     server.wait_for(|stats| stats.protocol_errors == 1).await?;
 

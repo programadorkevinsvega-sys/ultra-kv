@@ -68,15 +68,15 @@ done
 
 REPORT_ID="${MI_HOT_BENCHMARK_REPORT_ID:-$(date -u +"%Y%m%dT%H%M%SZ")}"
 REPORT_ROOT="$ROOT_DIR/reports/mi1_mi2_hot/$REPORT_ID"
-CAMPAIGN_ROOT="$REPORT_ROOT/native-v1-hot-engines"
-LOG_FILE="$REPORT_ROOT/native-v1-hot-engines.log"
+CAMPAIGN_ROOT="$REPORT_ROOT/native-v2-hot-engines"
+LOG_FILE="$REPORT_ROOT/native-v2-hot-engines.log"
 EVIDENCE_DIR="$ROOT_DIR/artifacts/verify/mi1-mi2-performance"
 EVIDENCE_FILE="$EVIDENCE_DIR/$REPORT_ID.json"
 mkdir -p "$CAMPAIGN_ROOT" "$EVIDENCE_DIR"
 
 cargo build --release --bin ultra-kv --jobs "$ULTRA_KV_VERIFY_BUILD_JOBS"
 
-echo "Starting Native v1 HOT and Shared-Nothing campaign" >&2
+echo "Starting Native v2 HOT and Shared-Nothing campaign" >&2
 ULTRA_KV_BENCH_REUSE_PREPARED_DATASET=true \
 ULTRA_KV_METRICS_ENABLED=false \
 ULTRA_KV_LOGGING_ENABLED=false \
@@ -102,7 +102,7 @@ REPORT="$(
     cut -d' ' -f2-
 )"
 [[ -n "$REPORT" && -f "$REPORT" ]] || {
-  echo "Native v1 campaign did not produce report.json" >&2
+  echo "Native v2 campaign did not produce report.json" >&2
   exit 1
 }
 
@@ -112,7 +112,7 @@ jq -e \
   --argjson repeats "$REPEATS" \
   --argjson pipeline_depth "$PIPELINE_DEPTH" \
   --argjson expected_runs "$expected_runs" '
-    .schema_version == 11 and
+    .schema_version == 13 and
     (.runs | length) == $expected_runs and
     (.config.datasets == [$dataset]) and
     (.config.repeats == $repeats) and
@@ -120,7 +120,7 @@ jq -e \
     (.methodology.correctness_validation | contains("byte-for-byte")) and
     ([.runs[].engine] | unique | length) == 2 and
     all(.runs[];
-      .protocol == "UltraKV Native v1/Wincode" and
+      .protocol == "UltraKV Native v2/Direct Binary" and
       .failed_ops == 0 and
       .successful_ops > 0 and
       .throughput_ops_per_sec > 0 and
@@ -144,7 +144,7 @@ jq -n \
     phase: "mi1-mi2-performance",
     report_id: $report_id,
     status: "ok",
-    protocol: "UltraKV Native v1/Wincode",
+    protocol: "UltraKV Native v2/Direct Binary",
     report_root: $report_root,
     report: $report,
     summary: $source[0].summary.entries
@@ -153,4 +153,4 @@ jq -n \
 cp "$EVIDENCE_FILE" "$EVIDENCE_DIR/latest.json"
 
 echo "MI.1/MI.2 performance evidence: $EVIDENCE_FILE"
-echo "Native v1 HOT benchmark report: $REPORT"
+echo "Native v2 HOT benchmark report: $REPORT"

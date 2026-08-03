@@ -1196,7 +1196,7 @@ fn benchmark_methodology(
     ];
     if resp_enabled {
         generalization_limits.push(String::from(
-            "end-to-end Native v1/Wincode versus RESP results do not certify storage-engine \
+            "end-to-end Native v2/Direct Binary versus RESP results do not certify storage-engine \
              superiority",
         ));
     }
@@ -1285,7 +1285,7 @@ fn benchmark_methodology(
              non-expiring PUT uses a deterministic per-key payload and is verified in parallel \
              outside measurement; any failed measured operation aborts the case; internal hit \
              counters may remain zero when engine metrics are disabled; pipeline depth {} is \
-             identical for native HOT v1 and all compared RESP engines",
+             identical for native HOT v2 and all compared RESP engines",
             config.prefill_concurrency, config.pipeline_depth
         ),
         preparation_lifecycle: format!(
@@ -1382,18 +1382,18 @@ fn benchmark_methodology(
         ),
         comparison_scope: if resp_enabled {
             String::from(
-                "end-to-end UltraKV Native v1/Wincode versus Redis-compatible RESP; \
+                "end-to-end UltraKV Native v2/Direct Binary versus Redis-compatible RESP; \
                  this does not isolate storage-engine performance",
             )
         } else if shared_nothing_enabled {
             String::from(
                 "end-to-end comparison of the official UltraKV DashMap/hybrid and \
-                 shared-nothing RAM execution modes over Native v1/Wincode; this compares complete \
+                 shared-nothing RAM execution modes over Native v2/Direct Binary; this compares complete \
                  server architectures rather than isolated map implementations",
             )
         } else {
             String::from(
-                "end-to-end comparison among configured UltraKV engines over Native v1/Wincode",
+                "end-to-end comparison among configured UltraKV engines over Native v2/Direct Binary",
             )
         },
         generalization_limits,
@@ -2426,7 +2426,7 @@ async fn run_pipelined_worker(
     pipeline_depth: usize,
 ) -> Result<WorkerResult> {
     if !conn.supports_pipeline() {
-        bail!("pipeline depth {pipeline_depth} requires native HOT v1 or a RESP engine connection");
+        bail!("pipeline depth {pipeline_depth} requires native HOT v2 or a RESP engine connection");
     }
     let mut histogram = Histogram::<u64>::new_with_bounds(1, 180_000_000, 3)
         .context("pipeline worker histogram create failed")?;
@@ -4304,7 +4304,7 @@ mod tests {
         assert!(
             resp_methodology
                 .comparison_scope
-                .contains("Native v1/Wincode versus Redis-compatible RESP")
+                .contains("Native v2/Direct Binary versus Redis-compatible RESP")
         );
         assert!(
             resp_methodology

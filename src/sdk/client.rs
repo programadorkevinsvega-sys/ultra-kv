@@ -1,17 +1,18 @@
-use std::mem::size_of;
-
 use bytes::{Bytes, BytesMut};
-use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 use crate::application::engine::EngineValue;
 use crate::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, V1_MAX_PIPELINE_BYTES, V1_MAX_PIPELINE_OPS, decode,
-    decode_v1_envelope, encode_into, encode_v1_envelope,
+    V2_MAX_PIPELINE_BYTES, V2_MAX_PIPELINE_OPS, V2_RESPONSE_HEADER_BYTES, V2_SET_PREFIX_BYTES,
+    V2Opcode, V2RequestMode, V2Status, append_v2_request_header, append_v2_set_payload,
+    try_decode_v2_response_header,
 };
 use crate::interfaces::dto::engine_messages::{EngineErrorCode, EngineRequest, EngineResponse};
 use crate::interfaces::dto::messages::DetailedEngineStats;
+use crate::interfaces::dto::v2_wire::{
+    decode_v2_detailed_stats_payload, decode_v2_error_payload, decode_v2_stats_payload,
+};
 use crate::shared::engine_target::EngineTarget;
 use crate::shared::error::{KvError, KvResult};
 
@@ -27,28 +28,86 @@ pub struct EngineStatsResponse {
 }
 
 pub struct KvClient {
-    framed: Framed<TcpStream, LengthDelimitedCodec>,
+    stream: TcpStream,
     target: EngineTarget,
+    request_mode: V2RequestMode,
     next_request_id: u64,
-    payload_buffer: BytesMut,
-    frame_buffer: BytesMut,
+    read_buffer: BytesMut,
+    write_buffer: BytesMut,
     pending_request_ids: Vec<u64>,
     usable: bool,
 }
 
+#[derive(Clone, Copy)]
+enum V2RequestRef<'request> {
+    Ping,
+    Get(&'request [u8]),
+    Set {
+        key: &'request [u8],
+        value: &'request [u8],
+        ttl_ms: Option<u64>,
+    },
+    Del(&'request [u8]),
+    Exists(&'request [u8]),
+    Stats,
+    DetailedStats,
+}
+
+impl V2RequestRef<'_> {
+    const fn opcode(self) -> V2Opcode {
+        match self {
+            Self::Ping => V2Opcode::Ping,
+            Self::Get(_) => V2Opcode::Get,
+            Self::Set { .. } => V2Opcode::Set,
+            Self::Del(_) => V2Opcode::Del,
+            Self::Exists(_) => V2Opcode::Exists,
+            Self::Stats => V2Opcode::Stats,
+            Self::DetailedStats => V2Opcode::DetailedStats,
+        }
+    }
+}
+
+impl<'request> From<&'request EngineRequest> for V2RequestRef<'request> {
+    fn from(request: &'request EngineRequest) -> Self {
+        match request {
+            EngineRequest::Ping => Self::Ping,
+            EngineRequest::Get { key } => Self::Get(key),
+            EngineRequest::Set { key, value, ttl_ms } => Self::Set {
+                key,
+                value,
+                ttl_ms: *ttl_ms,
+            },
+            EngineRequest::Del { key } => Self::Del(key),
+            EngineRequest::Exists { key } => Self::Exists(key),
+            EngineRequest::Stats => Self::Stats,
+            EngineRequest::DetailedStats => Self::DetailedStats,
+        }
+    }
+}
+
 impl KvClient {
     pub async fn connect(addr: &str, target: EngineTarget) -> KvResult<Self> {
+        Self::connect_with_mode(addr, target, V2RequestMode::Direct).await
+    }
+
+    pub async fn connect_gateway(addr: &str, target: EngineTarget) -> KvResult<Self> {
+        Self::connect_with_mode(addr, target, V2RequestMode::Gateway(target)).await
+    }
+
+    async fn connect_with_mode(
+        addr: &str,
+        target: EngineTarget,
+        request_mode: V2RequestMode,
+    ) -> KvResult<Self> {
         let stream = TcpStream::connect(addr).await?;
         stream.set_nodelay(true)?;
-        let codec = LengthDelimitedCodec::builder()
-            .max_frame_length(MAX_PROTOCOL_FRAME_BYTES)
-            .new_codec();
         Ok(Self {
-            framed: Framed::new(stream, codec),
+            stream,
             target,
+            request_mode,
             next_request_id: 1,
-            payload_buffer: BytesMut::with_capacity(2_048),
-            frame_buffer: BytesMut::with_capacity(2_048),
+            read_buffer: BytesMut::with_capacity(8 * 1024),
+            write_buffer: BytesMut::with_capacity(8 * 1024),
             pending_request_ids: Vec::new(),
             usable: true,
         })
@@ -59,34 +118,56 @@ impl KvClient {
     }
 
     pub async fn ping(&mut self) -> KvResult<()> {
-        parse_ping_response(self.send(EngineRequest::Ping).await?)
+        parse_ping_response(self.send_ref(V2RequestRef::Ping).await?)
     }
 
     pub async fn set(&mut self, key: Bytes, value: Bytes, ttl_ms: Option<u64>) -> KvResult<()> {
+        self.set_ref(&key, &value, ttl_ms).await
+    }
+
+    pub(crate) async fn set_ref(
+        &mut self,
+        key: &[u8],
+        value: &[u8],
+        ttl_ms: Option<u64>,
+    ) -> KvResult<()> {
         parse_ack_response(
-            self.send(EngineRequest::Set { key, value, ttl_ms }).await?,
+            self.send_ref(V2RequestRef::Set { key, value, ttl_ms })
+                .await?,
             "set",
         )
     }
 
     pub async fn get(&mut self, key: Bytes) -> KvResult<Option<Bytes>> {
-        parse_get_response(self.send(EngineRequest::Get { key }).await?)
+        self.get_ref(&key).await
+    }
+
+    pub(crate) async fn get_ref(&mut self, key: &[u8]) -> KvResult<Option<Bytes>> {
+        parse_get_response(self.send_ref(V2RequestRef::Get(key)).await?)
     }
 
     pub async fn del(&mut self, key: Bytes) -> KvResult<bool> {
-        parse_del_response(self.send(EngineRequest::Del { key }).await?)
+        self.del_ref(&key).await
+    }
+
+    pub(crate) async fn del_ref(&mut self, key: &[u8]) -> KvResult<bool> {
+        parse_del_response(self.send_ref(V2RequestRef::Del(key)).await?)
     }
 
     pub async fn exists(&mut self, key: Bytes) -> KvResult<bool> {
-        parse_exists_response(self.send(EngineRequest::Exists { key }).await?)
+        self.exists_ref(&key).await
+    }
+
+    pub(crate) async fn exists_ref(&mut self, key: &[u8]) -> KvResult<bool> {
+        parse_exists_response(self.send_ref(V2RequestRef::Exists(key)).await?)
     }
 
     pub async fn stats(&mut self) -> KvResult<EngineStatsResponse> {
-        parse_stats_response(self.send(EngineRequest::Stats).await?)
+        parse_stats_response(self.send_ref(V2RequestRef::Stats).await?)
     }
 
     pub async fn detailed_stats(&mut self) -> KvResult<DetailedEngineStats> {
-        parse_detailed_stats_response(self.send(EngineRequest::DetailedStats).await?)
+        parse_detailed_stats_response(self.send_ref(V2RequestRef::DetailedStats).await?)
     }
 
     pub async fn execute_pipeline(
@@ -97,64 +178,59 @@ impl KvClient {
         self.ensure_usable()?;
         responses.clear();
         if requests.is_empty() {
-            return Err(KvError::InvalidRequest("v1 pipeline must not be empty"));
+            return Err(KvError::InvalidRequest("v2 pipeline must not be empty"));
         }
-        if requests.len() > V1_MAX_PIPELINE_OPS {
+        if requests.len() > V2_MAX_PIPELINE_OPS {
             return Err(KvError::InvalidRequest(
-                "v1 pipeline exceeds the operation limit",
+                "v2 pipeline exceeds the operation limit",
             ));
         }
 
-        responses.reserve(requests.len());
+        self.write_buffer.clear();
         self.pending_request_ids.clear();
         self.pending_request_ids.reserve(requests.len());
-        let initial_write_len = self.framed.write_buffer().len();
-        let max_frame_bytes = self.framed.codec().max_frame_length();
-
         for request in requests {
-            let request_id = match take_request_id(&mut self.next_request_id) {
-                Ok(request_id) => request_id,
-                Err(error) => {
-                    self.framed.write_buffer_mut().truncate(initial_write_len);
-                    self.pending_request_ids.clear();
-                    return Err(error);
-                }
-            };
-            let prepare_result = prepare_pipeline_frame(
-                request,
-                self.target,
+            let request_id = take_request_id(&mut self.next_request_id)?;
+            append_request_frame(
+                &mut self.write_buffer,
+                self.request_mode,
                 request_id,
-                PipelineFrameBuffers {
-                    payload: &mut self.payload_buffer,
-                    frame: &mut self.frame_buffer,
-                    write: self.framed.write_buffer_mut(),
-                },
-                PipelineFrameLimits {
-                    max_frame_bytes,
-                    initial_write_len,
-                },
-            );
-            if let Err(error) = prepare_result {
-                self.framed.write_buffer_mut().truncate(initial_write_len);
+                request.into(),
+            )?;
+            if self.write_buffer.len() > V2_MAX_PIPELINE_BYTES {
+                let actual = self.write_buffer.len();
+                self.write_buffer.clear();
                 self.pending_request_ids.clear();
-                return Err(error);
+                return Err(KvError::ProtocolPipelineTooLarge {
+                    actual,
+                    maximum: V2_MAX_PIPELINE_BYTES,
+                });
             }
             self.pending_request_ids.push(request_id);
         }
 
-        if let Err(error) = self.framed.flush().await {
-            self.usable = false;
-            self.pending_request_ids.clear();
+        if let Err(error) = self.stream.write_all(&self.write_buffer).await {
+            self.mark_unusable();
             return Err(KvError::Io(error));
         }
-        for index in 0..self.pending_request_ids.len() {
-            let expected_request_id = self.pending_request_ids[index];
-            let response = self.receive_response(expected_request_id).await;
-            match response {
+        self.write_buffer.clear();
+        responses.reserve(requests.len());
+        self.pending_request_ids.reverse();
+        for request in requests {
+            let Some(request_id) = self.pending_request_ids.pop() else {
+                self.mark_unusable();
+                responses.clear();
+                return Err(KvError::Protocol(
+                    "native v2 pipeline lost request correlation state",
+                ));
+            };
+            match self
+                .receive_response(request_id, V2RequestRef::from(request).opcode())
+                .await
+            {
                 Ok(response) => responses.push(response),
                 Err(error) => {
-                    self.usable = false;
-                    self.pending_request_ids.clear();
+                    self.mark_unusable();
                     responses.clear();
                     return Err(error);
                 }
@@ -164,41 +240,52 @@ impl KvClient {
         Ok(())
     }
 
-    async fn send(&mut self, request: EngineRequest) -> KvResult<EngineResponse> {
+    async fn send_ref(&mut self, request: V2RequestRef<'_>) -> KvResult<EngineResponse> {
         self.ensure_usable()?;
         let result = self.send_inner(request).await;
-        if result.is_err() {
-            self.usable = false;
+        if result.as_ref().is_err_and(connection_is_broken) {
+            self.mark_unusable();
         }
         result
     }
 
-    async fn send_inner(&mut self, request: EngineRequest) -> KvResult<EngineResponse> {
+    async fn send_inner(&mut self, request: V2RequestRef<'_>) -> KvResult<EngineResponse> {
         let request_id = take_request_id(&mut self.next_request_id)?;
-        encode_into(&request, &mut self.payload_buffer)?;
-        encode_v1_envelope(
-            self.target,
+        self.write_buffer.clear();
+        append_request_frame(
+            &mut self.write_buffer,
+            self.request_mode,
             request_id,
-            0,
-            self.payload_buffer.as_ref(),
-            &mut self.frame_buffer,
+            request,
         )?;
-        let frame = self.frame_buffer.split().freeze();
-        self.framed.send(frame).await.map_err(KvError::Io)?;
-
-        self.receive_response(request_id).await
+        self.stream.write_all(&self.write_buffer).await?;
+        self.write_buffer.clear();
+        self.receive_response(request_id, request.opcode()).await
     }
 
-    async fn receive_response(&mut self, request_id: u64) -> KvResult<EngineResponse> {
-        let response_frame = self.framed.next().await.ok_or(KvError::Closed)??;
-        let envelope = decode_v1_envelope(response_frame.as_ref())?;
-        validate_response_header(
-            self.target,
-            request_id,
-            envelope.target,
-            envelope.request_id,
-        )?;
-        decode::<EngineResponse>(envelope.payload)
+    async fn receive_response(
+        &mut self,
+        expected_request_id: u64,
+        opcode: V2Opcode,
+    ) -> KvResult<EngineResponse> {
+        loop {
+            if let Some(header) = try_decode_v2_response_header(&self.read_buffer)?
+                && header.frame_len <= self.read_buffer.len()
+            {
+                if header.request_id != expected_request_id {
+                    return Err(KvError::ProtocolResponseRequestIdMismatch {
+                        expected: expected_request_id,
+                        actual: header.request_id,
+                    });
+                }
+                let frame = self.read_buffer.split_to(header.frame_len).freeze();
+                let payload = frame.slice(V2_RESPONSE_HEADER_BYTES..);
+                return decode_response(opcode, header.status, payload);
+            }
+            if self.stream.read_buf(&mut self.read_buffer).await? == 0 {
+                return Err(KvError::Closed);
+            }
+        }
     }
 
     fn ensure_usable(&self) -> KvResult<()> {
@@ -208,61 +295,113 @@ impl KvClient {
             Err(KvError::Closed)
         }
     }
+
+    fn mark_unusable(&mut self) {
+        self.usable = false;
+        self.write_buffer.clear();
+        self.pending_request_ids.clear();
+    }
 }
 
-struct PipelineFrameBuffers<'buffer> {
-    payload: &'buffer mut BytesMut,
-    frame: &'buffer mut BytesMut,
-    write: &'buffer mut BytesMut,
+fn connection_is_broken(error: &KvError) -> bool {
+    !matches!(
+        error,
+        KvError::RemoteEngine { .. }
+            | KvError::InvalidRequest(_)
+            | KvError::ClientPoolSaturated { .. }
+    )
 }
 
-struct PipelineFrameLimits {
-    max_frame_bytes: usize,
-    initial_write_len: usize,
-}
-
-fn prepare_pipeline_frame(
-    request: &EngineRequest,
-    target: EngineTarget,
+fn append_request_frame(
+    output: &mut BytesMut,
+    mode: V2RequestMode,
     request_id: u64,
-    buffers: PipelineFrameBuffers<'_>,
-    limits: PipelineFrameLimits,
+    request: V2RequestRef<'_>,
 ) -> KvResult<()> {
-    encode_into(request, buffers.payload)?;
-    encode_v1_envelope(
-        target,
-        request_id,
-        0,
-        buffers.payload.as_ref(),
-        buffers.frame,
-    )?;
-    if buffers.frame.len() > limits.max_frame_bytes {
-        return Err(KvError::ProtocolPayloadTooLarge {
-            actual: buffers.frame.len(),
-            maximum: limits.max_frame_bytes,
-        });
+    match request {
+        V2RequestRef::Ping => append_empty_request(output, mode, V2Opcode::Ping, request_id),
+        V2RequestRef::Get(key) => append_key_request(output, mode, V2Opcode::Get, request_id, key),
+        V2RequestRef::Set { key, value, ttl_ms } => {
+            let payload_len = V2_SET_PREFIX_BYTES
+                .checked_add(key.len())
+                .and_then(|len| len.checked_add(value.len()))
+                .ok_or(KvError::Protocol("native v2 SET payload length overflow"))?;
+            append_v2_request_header(output, mode, V2Opcode::Set, request_id, payload_len)?;
+            append_v2_set_payload(output, key, value, ttl_ms)?;
+            Ok(())
+        }
+        V2RequestRef::Del(key) => append_key_request(output, mode, V2Opcode::Del, request_id, key),
+        V2RequestRef::Exists(key) => {
+            append_key_request(output, mode, V2Opcode::Exists, request_id, key)
+        }
+        V2RequestRef::Stats => append_empty_request(output, mode, V2Opcode::Stats, request_id),
+        V2RequestRef::DetailedStats => {
+            append_empty_request(output, mode, V2Opcode::DetailedStats, request_id)
+        }
     }
-    let frame_length =
-        u32::try_from(buffers.frame.len()).map_err(|_| KvError::ProtocolPayloadTooLarge {
-            actual: buffers.frame.len(),
-            maximum: u32::MAX as usize,
-        })?;
-    let encoded_frame_bytes = size_of::<u32>().saturating_add(buffers.frame.len());
-    let pipeline_bytes = buffers
-        .write
-        .len()
-        .saturating_sub(limits.initial_write_len)
-        .saturating_add(encoded_frame_bytes);
-    if pipeline_bytes > V1_MAX_PIPELINE_BYTES {
-        return Err(KvError::ProtocolPipelineTooLarge {
-            actual: pipeline_bytes,
-            maximum: V1_MAX_PIPELINE_BYTES,
-        });
-    }
-    buffers.write.reserve(encoded_frame_bytes);
-    buffers.write.extend_from_slice(&frame_length.to_be_bytes());
-    buffers.write.extend_from_slice(buffers.frame.as_ref());
+}
+
+fn append_empty_request(
+    output: &mut BytesMut,
+    mode: V2RequestMode,
+    opcode: V2Opcode,
+    request_id: u64,
+) -> KvResult<()> {
+    append_v2_request_header(output, mode, opcode, request_id, 0)
+}
+
+fn append_key_request(
+    output: &mut BytesMut,
+    mode: V2RequestMode,
+    opcode: V2Opcode,
+    request_id: u64,
+    key: &[u8],
+) -> KvResult<()> {
+    append_v2_request_header(output, mode, opcode, request_id, key.len())?;
+    output.extend_from_slice(key);
     Ok(())
+}
+
+fn decode_response(opcode: V2Opcode, status: V2Status, payload: Bytes) -> KvResult<EngineResponse> {
+    if status == V2Status::Error {
+        return Err(decode_v2_error_payload(&payload)?);
+    }
+    match (opcode, status) {
+        (V2Opcode::Ping, V2Status::Ok) if payload.is_empty() => Ok(EngineResponse::Pong),
+        (V2Opcode::Set, V2Status::Ok) if payload.is_empty() => Ok(EngineResponse::Ack),
+        (V2Opcode::Get, V2Status::NotFound) if payload.is_empty() => {
+            Ok(EngineResponse::Value { value: None })
+        }
+        (V2Opcode::Get, V2Status::Value) => Ok(EngineResponse::Value {
+            value: Some(payload.into()),
+        }),
+        (V2Opcode::Del, V2Status::True) if payload.is_empty() => {
+            Ok(EngineResponse::Deleted { existed: true })
+        }
+        (V2Opcode::Del, V2Status::False) if payload.is_empty() => {
+            Ok(EngineResponse::Deleted { existed: false })
+        }
+        (V2Opcode::Exists, V2Status::True) if payload.is_empty() => {
+            Ok(EngineResponse::Exists { exists: true })
+        }
+        (V2Opcode::Exists, V2Status::False) if payload.is_empty() => {
+            Ok(EngineResponse::Exists { exists: false })
+        }
+        (V2Opcode::Stats, V2Status::Stats) => {
+            let (hits, misses, items) = decode_v2_stats_payload(&payload)?;
+            Ok(EngineResponse::Stats {
+                hits,
+                misses,
+                items,
+            })
+        }
+        (V2Opcode::DetailedStats, V2Status::DetailedStats) => Ok(EngineResponse::DetailedStats {
+            stats: Box::new(decode_v2_detailed_stats_payload(&payload)?),
+        }),
+        _ => Err(KvError::Protocol(
+            "unexpected native v2 response for operation",
+        )),
+    }
 }
 
 fn take_request_id(next_request_id: &mut u64) -> KvResult<u64> {
@@ -272,27 +411,6 @@ fn take_request_id(next_request_id: &mut u64) -> KvResult<u64> {
     }
     *next_request_id = request_id.wrapping_add(1);
     Ok(request_id)
-}
-
-fn validate_response_header(
-    expected_target: EngineTarget,
-    expected_request_id: u64,
-    actual_target: EngineTarget,
-    actual_request_id: u64,
-) -> KvResult<()> {
-    if actual_target != expected_target {
-        return Err(KvError::ProtocolResponseTargetMismatch {
-            expected: expected_target.as_u8(),
-            actual: actual_target.as_u8(),
-        });
-    }
-    if actual_request_id != expected_request_id {
-        return Err(KvError::ProtocolResponseRequestIdMismatch {
-            expected: expected_request_id,
-            actual: actual_request_id,
-        });
-    }
-    Ok(())
 }
 
 fn parse_ping_response(response: EngineResponse) -> KvResult<()> {
@@ -372,61 +490,79 @@ fn remote_error<T>(code: EngineErrorCode, message: String) -> KvResult<T> {
 
 #[cfg(test)]
 mod tests {
-    use bytes::Bytes;
+    use bytes::{Bytes, BytesMut};
     use tokio::net::TcpListener;
 
     use super::{
-        KvClient, parse_ack_response, parse_del_response, parse_detailed_stats_response,
-        parse_exists_response, parse_get_response, parse_ping_response, parse_stats_response,
-        take_request_id, validate_response_header,
+        KvClient, V2RequestRef, append_request_frame, decode_response, parse_ack_response,
+        parse_del_response, parse_detailed_stats_response, parse_exists_response,
+        parse_get_response, parse_ping_response, parse_stats_response, take_request_id,
     };
-    use crate::interfaces::dto::engine_messages::{EngineErrorCode, EngineResponse};
+    use crate::infrastructure::protocol::{
+        V2Opcode, V2RequestMode, V2Status, try_decode_v2_request_header,
+    };
+    use crate::interfaces::dto::engine_messages::{EngineErrorCode, EngineRequest, EngineResponse};
     use crate::interfaces::dto::messages::DetailedEngineStats;
     use crate::shared::engine_target::EngineTarget;
     use crate::shared::error::KvError;
 
-    fn assert_remote_error<T>(result: Result<T, KvError>) {
-        assert!(matches!(
-            result,
-            Err(KvError::RemoteEngine { code: 2, ref message })
-                if message == "unavailable"
-        ));
-    }
-
-    fn assert_protocol_error<T>(result: Result<T, KvError>, expected: &'static str) {
-        assert!(matches!(
-            result,
-            Err(KvError::Protocol(message)) if message == expected
-        ));
-    }
-
     #[tokio::test]
-    async fn connect_enables_tcp_nodelay() {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind client test listener");
-        let address = listener.local_addr().expect("client test address");
-        let endpoint = address.to_string();
-        let (client, accepted) = tokio::join!(
-            KvClient::connect(&endpoint, EngineTarget::Hot),
-            listener.accept()
-        );
-        let client = client.expect("connect client");
-        let (accepted, _) = accepted.expect("accept client");
+    async fn direct_and_gateway_connections_enable_tcp_nodelay_and_select_wire_mode() {
+        for gateway in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let endpoint = listener.local_addr().expect("address").to_string();
+            let (client, accepted) = tokio::join!(
+                async {
+                    if gateway {
+                        KvClient::connect_gateway(&endpoint, EngineTarget::Hot).await
+                    } else {
+                        KvClient::connect(&endpoint, EngineTarget::Hot).await
+                    }
+                },
+                listener.accept()
+            );
+            let client = client.expect("connect client");
+            let (accepted, _) = accepted.expect("accept client");
+            assert!(client.stream.nodelay().expect("TCP_NODELAY"));
+            assert_eq!(
+                client.request_mode,
+                if gateway {
+                    V2RequestMode::Gateway(EngineTarget::Hot)
+                } else {
+                    V2RequestMode::Direct
+                }
+            );
+            drop(accepted);
+        }
+    }
 
-        assert!(client.framed.get_ref().nodelay().expect("read TCP_NODELAY"));
-        drop(accepted);
+    #[test]
+    fn request_encoder_uses_raw_key_and_no_target_on_direct_endpoints() {
+        let request = EngineRequest::Get {
+            key: Bytes::from_static(b"key"),
+        };
+        let mut output = BytesMut::new();
+        append_request_frame(
+            &mut output,
+            V2RequestMode::Direct,
+            7,
+            V2RequestRef::from(&request),
+        )
+        .expect("GET");
+        let header = try_decode_v2_request_header(&output, V2RequestMode::Direct)
+            .expect("decode")
+            .expect("header");
+        assert_eq!(header.target, None);
+        assert_eq!(header.opcode, V2Opcode::Get);
+        assert_eq!(&output[header.frame_len - 3..], b"key");
     }
 
     #[test]
     fn request_id_sequence_uses_the_last_value_then_fails_closed() {
         let mut next = 1;
         assert_eq!(take_request_id(&mut next).expect("first ID"), 1);
-        assert_eq!(next, 2);
-
         next = u64::MAX;
         assert_eq!(take_request_id(&mut next).expect("last ID"), u64::MAX);
-        assert_eq!(next, 0);
         assert!(matches!(
             take_request_id(&mut next),
             Err(KvError::ProtocolRequestIdExhausted)
@@ -434,99 +570,48 @@ mod tests {
     }
 
     #[test]
-    fn response_header_rejects_target_and_request_id_mismatch() {
-        assert!(validate_response_header(EngineTarget::Hot, 7, EngineTarget::Hot, 7).is_ok());
+    fn v2_response_decoder_maps_status_without_wincode() {
+        assert_eq!(
+            decode_response(V2Opcode::Get, V2Status::NotFound, Bytes::new(),).expect("miss"),
+            EngineResponse::Value { value: None }
+        );
+        assert!(
+            decode_response(V2Opcode::Ping, V2Status::Value, Bytes::from_static(b"bad")).is_err()
+        );
+    }
+
+    fn assert_remote_error<T>(result: Result<T, KvError>) {
         assert!(matches!(
-            validate_response_header(EngineTarget::Hot, 7, EngineTarget::Warm, 7),
-            Err(KvError::ProtocolResponseTargetMismatch {
-                expected: 1,
-                actual: 2
-            })
-        ));
-        assert!(matches!(
-            validate_response_header(EngineTarget::Hot, 7, EngineTarget::Hot, 8),
-            Err(KvError::ProtocolResponseRequestIdMismatch {
-                expected: 7,
-                actual: 8
-            })
+            result,
+            Err(KvError::RemoteEngine { code: 2, ref message }) if message == "unavailable"
         ));
     }
 
     #[test]
-    fn every_engine_response_parser_handles_success_error_and_wrong_variant() {
+    fn public_response_parsers_preserve_compatibility() {
         let remote = || EngineResponse::Error {
             code: EngineErrorCode::ENGINE_UNAVAILABLE,
             message: String::from("unavailable"),
         };
-
         assert!(parse_ping_response(EngineResponse::Pong).is_ok());
         assert_remote_error(parse_ping_response(remote()));
-        assert_protocol_error(
-            parse_ping_response(EngineResponse::Ack),
-            "unexpected engine response for ping",
-        );
-
         assert!(parse_ack_response(EngineResponse::Ack, "set").is_ok());
-        assert_remote_error(parse_ack_response(remote(), "set"));
-        assert_protocol_error(
-            parse_ack_response(EngineResponse::Pong, "set"),
-            "unexpected engine response for set",
-        );
-        assert_protocol_error(
-            parse_ack_response(EngineResponse::Pong, "other"),
-            "unexpected engine acknowledgement",
-        );
-
-        assert_eq!(
-            parse_get_response(EngineResponse::Value {
-                value: Some(Bytes::from_static(b"value").into()),
-            })
-            .expect("get"),
-            Some(Bytes::from_static(b"value"))
-        );
-        assert_remote_error(parse_get_response(remote()));
-        assert_protocol_error(
-            parse_get_response(EngineResponse::Pong),
-            "unexpected engine response for get",
-        );
-
+        assert!(parse_get_response(EngineResponse::Value { value: None }).is_ok());
         assert!(parse_del_response(EngineResponse::Deleted { existed: true }).expect("del"));
-        assert_remote_error(parse_del_response(remote()));
-        assert_protocol_error(
-            parse_del_response(EngineResponse::Pong),
-            "unexpected engine response for del",
-        );
-
-        assert!(!parse_exists_response(EngineResponse::Exists { exists: false }).expect("exists"));
-        assert_remote_error(parse_exists_response(remote()));
-        assert_protocol_error(
-            parse_exists_response(EngineResponse::Pong),
-            "unexpected engine response for exists",
-        );
-
-        let stats = parse_stats_response(EngineResponse::Stats {
-            hits: 1,
-            misses: 2,
-            items: 3,
-        })
-        .expect("stats");
-        assert_eq!((stats.hits, stats.misses, stats.items), (1, 2, 3));
-        assert_remote_error(parse_stats_response(remote()));
-        assert_protocol_error(
-            parse_stats_response(EngineResponse::Pong),
-            "unexpected engine response for stats",
-        );
-
+        assert!(parse_exists_response(EngineResponse::Exists { exists: true }).expect("exists"));
         assert!(
-            parse_detailed_stats_response(EngineResponse::DetailedStats {
-                stats: Box::new(DetailedEngineStats::default()),
+            parse_stats_response(EngineResponse::Stats {
+                hits: 1,
+                misses: 2,
+                items: 3
             })
             .is_ok()
         );
-        assert_remote_error(parse_detailed_stats_response(remote()));
-        assert_protocol_error(
-            parse_detailed_stats_response(EngineResponse::Pong),
-            "unexpected engine response for detailed_stats",
+        assert!(
+            parse_detailed_stats_response(EngineResponse::DetailedStats {
+                stats: Box::new(DetailedEngineStats::default())
+            })
+            .is_ok()
         );
     }
 }

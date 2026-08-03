@@ -8,7 +8,7 @@ use crate::shared::engine_target::EngineTarget;
 use crate::shared::error::{KvError, KvResult};
 use crate::shared::sharding::stable_shard_index;
 
-/// Protocol-v1 client for an owner-thread engine exposed through one endpoint
+/// Native-v2 client for an owner-thread engine exposed through one endpoint
 /// per shard.
 pub struct ShardedKvClient {
     clients: Vec<KvClient>,
@@ -52,16 +52,37 @@ impl ShardedKvClient {
         self.client_for_key(&key)?.set(key, value, ttl_ms).await
     }
 
+    pub(crate) async fn set_ref(
+        &mut self,
+        key: &[u8],
+        value: &[u8],
+        ttl_ms: Option<u64>,
+    ) -> KvResult<()> {
+        self.client_for_key(key)?.set_ref(key, value, ttl_ms).await
+    }
+
     pub async fn get(&mut self, key: Bytes) -> KvResult<Option<Bytes>> {
         self.client_for_key(&key)?.get(key).await
+    }
+
+    pub(crate) async fn get_ref(&mut self, key: &[u8]) -> KvResult<Option<Bytes>> {
+        self.client_for_key(key)?.get_ref(key).await
     }
 
     pub async fn del(&mut self, key: Bytes) -> KvResult<bool> {
         self.client_for_key(&key)?.del(key).await
     }
 
+    pub(crate) async fn del_ref(&mut self, key: &[u8]) -> KvResult<bool> {
+        self.client_for_key(key)?.del_ref(key).await
+    }
+
     pub async fn exists(&mut self, key: Bytes) -> KvResult<bool> {
         self.client_for_key(&key)?.exists(key).await
+    }
+
+    pub(crate) async fn exists_ref(&mut self, key: &[u8]) -> KvResult<bool> {
+        self.client_for_key(key)?.exists_ref(key).await
     }
 
     pub async fn stats(&mut self) -> KvResult<EngineStatsResponse> {

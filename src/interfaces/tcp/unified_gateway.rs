@@ -3,21 +3,22 @@ use std::io;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use bytes::BytesMut;
-use futures_util::{SinkExt, StreamExt};
+use bytes::{Buf, BytesMut};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::infrastructure::protocol::{
-    MAX_PROTOCOL_FRAME_BYTES, decode, decode_v1_envelope, encode_into, encode_v1_envelope,
+    MAX_PROTOCOL_FRAME_BYTES, V2_GATEWAY_REQUEST_HEADER_BYTES, V2Opcode, V2RequestMode, V2Status,
+    parse_v2_set_payload, try_decode_v2_request_header,
 };
-use crate::interfaces::dto::engine_messages::{
-    EngineRequest, EngineResponse, engine_error_response,
+use crate::interfaces::dto::v2_wire::{
+    append_v2_detailed_stats_response, append_v2_empty_response, append_v2_error_response,
+    append_v2_response, append_v2_stats_response,
 };
 use crate::sdk::{EngineClient, UltraKvClientConfig};
 use crate::shared::engine_target::EngineTarget;
@@ -126,15 +127,24 @@ impl GatewaySlot {
         })
     }
 
-    async fn execute(&mut self, request: EngineRequest) -> KvResult<EngineResponse> {
+    async fn execute_v2(
+        &mut self,
+        opcode: V2Opcode,
+        payload: &[u8],
+        request_id: u64,
+        output: &mut BytesMut,
+    ) -> KvResult<()> {
         if self.client.is_none() {
             self.client = Some(self.route.connect().await?);
         }
-        let result = execute_request(
+        let result = execute_v2_request(
             self.client
                 .as_mut()
                 .ok_or(KvError::InvalidData("gateway slot has no client"))?,
-            request,
+            opcode,
+            payload,
+            request_id,
+            output,
         )
         .await;
         if result.as_ref().is_err_and(connection_is_broken) {
@@ -205,7 +215,13 @@ impl GatewayPool {
         })
     }
 
-    async fn execute(&self, request: EngineRequest) -> EngineResponse {
+    async fn execute_v2(
+        &self,
+        opcode: V2Opcode,
+        payload: &[u8],
+        request_id: u64,
+        output: &mut BytesMut,
+    ) -> KvResult<()> {
         let permit = match timeout(
             self.acquire_timeout,
             Arc::clone(&self.permits).acquire_owned(),
@@ -213,12 +229,22 @@ impl GatewayPool {
         .await
         {
             Ok(Ok(permit)) => permit,
-            Ok(Err(error)) => return engine_error_response(KvError::Message(error.to_string())),
+            Ok(Err(error)) => {
+                append_v2_error_response(output, request_id, &KvError::Message(error.to_string()))?;
+                return Ok(());
+            }
             Err(_) => {
-                return EngineResponse::Error {
-                    code: crate::interfaces::dto::engine_messages::EngineErrorCode::BACKPRESSURE,
-                    message: "gateway target pool is saturated".to_string(),
-                };
+                append_v2_error_response(
+                    output,
+                    request_id,
+                    &KvError::RemoteEngine {
+                        code:
+                            crate::interfaces::dto::engine_messages::EngineErrorCode::BACKPRESSURE
+                                .as_u16(),
+                        message: "gateway target pool is saturated".to_string(),
+                    },
+                )?;
+                return Ok(());
             }
         };
         let slot_index = match self.available.lock() {
@@ -230,22 +256,35 @@ impl GatewayPool {
         };
         let Some(slot_index) = slot_index else {
             drop(permit);
-            return engine_error_response(KvError::InvalidData(
-                "gateway pool permit has no corresponding slot",
-            ));
+            append_v2_error_response(
+                output,
+                request_id,
+                &KvError::InvalidData("gateway pool permit has no corresponding slot"),
+            )?;
+            return Ok(());
         };
         let lease = GatewayLease::new(Arc::clone(&self.available), slot_index, permit);
         let Some(slot) = self.slots.get(slot_index) else {
             drop(lease);
-            return engine_error_response(KvError::InvalidData(
-                "gateway pool slot index is outside the configured pool",
-            ));
+            append_v2_error_response(
+                output,
+                request_id,
+                &KvError::InvalidData("gateway pool slot index is outside the configured pool"),
+            )?;
+            return Ok(());
         };
-        let result = slot.lock().await.execute(request).await;
+        let result = slot
+            .lock()
+            .await
+            .execute_v2(opcode, payload, request_id, output)
+            .await;
         drop(lease);
         match result {
-            Ok(response) => response,
-            Err(error) => engine_error_response(error),
+            Ok(()) => Ok(()),
+            Err(error) => {
+                append_v2_error_response(output, request_id, &error)?;
+                Ok(())
+            }
         }
     }
 }
@@ -394,45 +433,32 @@ struct GatewayConnectionContext {
 }
 
 async fn run_gateway_connection(
-    stream: TcpStream,
+    mut stream: TcpStream,
     context: GatewayConnectionContext,
     connection_permit: OwnedSemaphorePermit,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
-    let codec = LengthDelimitedCodec::builder()
-        .max_frame_length(context.max_frame_bytes)
-        .new_codec();
-    let mut framed = Framed::new(stream, codec);
-    let mut response_payload = BytesMut::with_capacity(2_048);
-    let mut response_frame = BytesMut::with_capacity(2_048);
+    let mut read_buffer = BytesMut::with_capacity(8 * 1024);
+    let mut write_buffer = BytesMut::with_capacity(8 * 1024);
 
     loop {
-        let frame = tokio::select! {
-            () = context.shutdown.cancelled() => break,
-            received = timeout(context.idle_timeout, framed.next()) => match received {
-                Ok(Some(Ok(frame))) => frame,
-                Ok(Some(Err(error))) => return Err(error),
-                Ok(None) | Err(_) => break,
-            },
+        let Some(header) = read_gateway_frame(&mut stream, &mut read_buffer, &context).await?
+        else {
+            break;
         };
-        let envelope = decode_v1_envelope(frame.as_ref()).map_err(io::Error::other)?;
-        let request = decode::<EngineRequest>(envelope.payload).map_err(io::Error::other)?;
+        let target = header
+            .target
+            .ok_or_else(|| io::Error::other("gateway v2 frame has no target"))?;
+        let payload = &read_buffer[V2_GATEWAY_REQUEST_HEADER_BYTES..header.frame_len];
+        write_buffer.clear();
         let response = context
             .pools
-            .for_target(envelope.target)
-            .execute(request)
+            .for_target(target)
+            .execute_v2(header.opcode, payload, header.request_id, &mut write_buffer)
             .await;
-        encode_into(&response, &mut response_payload).map_err(io::Error::other)?;
-        encode_v1_envelope(
-            envelope.target,
-            envelope.request_id,
-            0,
-            response_payload.as_ref(),
-            &mut response_frame,
-        )
-        .map_err(io::Error::other)?;
-        let encoded = response_frame.split().freeze();
-        timeout(context.io_timeout, framed.send(encoded))
+        response.map_err(io::Error::other)?;
+        read_buffer.advance(header.frame_len);
+        timeout(context.io_timeout, stream.write_all(&write_buffer))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway write timed out"))??;
     }
@@ -440,46 +466,105 @@ async fn run_gateway_connection(
     Ok(())
 }
 
-async fn execute_request(
+async fn read_gateway_frame(
+    stream: &mut TcpStream,
+    read_buffer: &mut BytesMut,
+    context: &GatewayConnectionContext,
+) -> io::Result<Option<crate::infrastructure::protocol::V2RequestHeader>> {
+    loop {
+        let header =
+            try_decode_v2_request_header(read_buffer, V2RequestMode::Gateway(EngineTarget::Hot))
+                .map_err(io::Error::other)?;
+        if let Some(header) = header {
+            if header.frame_len > context.max_frame_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "gateway native v2 frame exceeds configured limit",
+                ));
+            }
+            if header.frame_len <= read_buffer.len() {
+                return Ok(Some(header));
+            }
+        }
+        let received = tokio::select! {
+            () = context.shutdown.cancelled() => return Ok(None),
+            received = timeout(context.idle_timeout, stream.read_buf(read_buffer)) => received,
+        };
+        match received {
+            Ok(Ok(0)) if read_buffer.is_empty() => return Ok(None),
+            Ok(Ok(0)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "gateway connection closed with an incomplete native v2 frame",
+                ));
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Ok(None),
+        }
+    }
+}
+
+async fn execute_v2_request(
     client: &mut EngineClient,
-    request: EngineRequest,
-) -> KvResult<EngineResponse> {
-    match request {
-        EngineRequest::Ping => {
+    opcode: V2Opcode,
+    payload: &[u8],
+    request_id: u64,
+    output: &mut BytesMut,
+) -> KvResult<()> {
+    let result = match opcode {
+        V2Opcode::Ping => {
+            require_empty_payload(payload)?;
             client.ping().await?;
-            Ok(EngineResponse::Pong)
+            append_v2_empty_response(output, request_id, V2Status::Ok)
         }
-        EngineRequest::Get { key } => client.get(key).await.map(|value| EngineResponse::Value {
-            value: value.map(Into::into),
-        }),
-        EngineRequest::Set { key, value, ttl_ms } => {
-            client.set(key, value, ttl_ms).await?;
-            Ok(EngineResponse::Ack)
+        V2Opcode::Get => match client.get_ref(payload).await? {
+            Some(value) => append_v2_response(output, request_id, V2Status::Value, &value),
+            None => append_v2_empty_response(output, request_id, V2Status::NotFound),
+        },
+        V2Opcode::Set => {
+            let set = parse_v2_set_payload(payload)?;
+            client.set_ref(set.key, set.value, set.ttl_ms).await?;
+            append_v2_empty_response(output, request_id, V2Status::Ok)
         }
-        EngineRequest::Del { key } => client
-            .del(key)
-            .await
-            .map(|existed| EngineResponse::Deleted { existed }),
-        EngineRequest::Exists { key } => client
-            .exists(key)
-            .await
-            .map(|exists| EngineResponse::Exists { exists }),
-        EngineRequest::Stats => {
+        V2Opcode::Del => append_v2_empty_response(
+            output,
+            request_id,
+            if client.del_ref(payload).await? {
+                V2Status::True
+            } else {
+                V2Status::False
+            },
+        ),
+        V2Opcode::Exists => append_v2_empty_response(
+            output,
+            request_id,
+            if client.exists_ref(payload).await? {
+                V2Status::True
+            } else {
+                V2Status::False
+            },
+        ),
+        V2Opcode::Stats => {
+            require_empty_payload(payload)?;
             let stats = client.stats().await?;
-            Ok(EngineResponse::Stats {
-                hits: stats.hits,
-                misses: stats.misses,
-                items: stats.items,
-            })
+            append_v2_stats_response(output, request_id, stats.hits, stats.misses, stats.items)
         }
-        EngineRequest::DetailedStats => {
-            client
-                .detailed_stats()
-                .await
-                .map(|stats| EngineResponse::DetailedStats {
-                    stats: Box::new(stats),
-                })
+        V2Opcode::DetailedStats => {
+            require_empty_payload(payload)?;
+            append_v2_detailed_stats_response(output, request_id, &client.detailed_stats().await?)
         }
+    };
+    result.map(|_| ())
+}
+
+fn require_empty_payload(payload: &[u8]) -> KvResult<()> {
+    if payload.is_empty() {
+        Ok(())
+    } else {
+        Err(KvError::Protocol(
+            "native v2 operation requires an empty payload",
+        ))
     }
 }
 
@@ -520,51 +605,60 @@ mod tests {
     use std::io;
     use std::time::Duration;
 
-    use bytes::BytesMut;
-    use futures_util::{SinkExt, StreamExt};
+    use bytes::{Buf, BytesMut};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
-    use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
     use super::{GatewayPool, GatewayRoute};
     use crate::infrastructure::protocol::{
-        MAX_PROTOCOL_FRAME_BYTES, decode, decode_v1_envelope, encode_into, encode_v1_envelope,
+        V2_DIRECT_REQUEST_HEADER_BYTES, V2_RESPONSE_HEADER_BYTES, V2Opcode, V2RequestMode,
+        V2Status, try_decode_v2_request_header, try_decode_v2_response_header,
     };
-    use crate::interfaces::dto::engine_messages::{EngineErrorCode, EngineRequest, EngineResponse};
+    use crate::interfaces::dto::engine_messages::EngineErrorCode;
+    use crate::interfaces::dto::v2_wire::{append_v2_empty_response, decode_v2_error_payload};
     use crate::shared::engine_target::EngineTarget;
+    use crate::shared::error::KvError;
 
-    async fn receive_ping(framed: &mut Framed<TcpStream, LengthDelimitedCodec>) -> io::Result<u64> {
-        let frame = framed
-            .next()
-            .await
-            .ok_or_else(|| io::Error::other("gateway backend connection closed"))??;
-        let envelope = decode_v1_envelope(frame.as_ref()).map_err(io::Error::other)?;
-        let request = decode::<EngineRequest>(envelope.payload).map_err(io::Error::other)?;
-        if envelope.target != EngineTarget::Hot || request != EngineRequest::Ping {
-            return Err(io::Error::other(format!(
-                "unexpected gateway backend request: target={}, request={request:?}",
-                envelope.target
-            )));
+    async fn receive_ping(stream: &mut TcpStream, read_buffer: &mut BytesMut) -> io::Result<u64> {
+        loop {
+            if let Some(header) = try_decode_v2_request_header(read_buffer, V2RequestMode::Direct)
+                .map_err(io::Error::other)?
+                && header.frame_len <= read_buffer.len()
+            {
+                if header.opcode != V2Opcode::Ping
+                    || header.target.is_some()
+                    || header.payload_len != 0
+                {
+                    return Err(io::Error::other("unexpected native v2 backend request"));
+                }
+                read_buffer.advance(header.frame_len);
+                return Ok(header.request_id);
+            }
+            if stream.read_buf(read_buffer).await? == 0 {
+                return Err(io::Error::other("gateway backend connection closed"));
+            }
         }
-        Ok(envelope.request_id)
     }
 
     async fn send_pong(
-        framed: &mut Framed<TcpStream, LengthDelimitedCodec>,
+        stream: &mut TcpStream,
         request_id: u64,
-        response_payload: &mut BytesMut,
         response_frame: &mut BytesMut,
     ) -> io::Result<()> {
-        encode_into(&EngineResponse::Pong, response_payload).map_err(io::Error::other)?;
-        encode_v1_envelope(
-            EngineTarget::Hot,
-            request_id,
-            0,
-            response_payload.as_ref(),
-            response_frame,
-        )
-        .map_err(io::Error::other)?;
-        framed.send(response_frame.split().freeze()).await
+        response_frame.clear();
+        append_v2_empty_response(response_frame, request_id, V2Status::Ok)
+            .map_err(io::Error::other)?;
+        stream.write_all(response_frame).await
+    }
+
+    fn decode_response(output: &[u8]) -> Result<(V2Status, &[u8]), KvError> {
+        let header = try_decode_v2_response_header(output)?
+            .ok_or(KvError::Protocol("incomplete native v2 response header"))?;
+        if header.frame_len != output.len() {
+            return Err(KvError::Protocol("incomplete native v2 response frame"));
+        }
+        Ok((header.status, &output[V2_RESPONSE_HEADER_BYTES..]))
     }
 
     #[tokio::test]
@@ -575,16 +669,10 @@ mod tests {
         let (started_tx, started_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
         let backend = tokio::spawn(async move {
-            let (stream, peer) = listener.accept().await?;
-            let mut framed = Framed::new(
-                stream,
-                LengthDelimitedCodec::builder()
-                    .max_frame_length(MAX_PROTOCOL_FRAME_BYTES)
-                    .new_codec(),
-            );
-            let mut response_payload = BytesMut::new();
+            let (mut stream, peer) = listener.accept().await?;
+            let mut read_buffer = BytesMut::with_capacity(V2_DIRECT_REQUEST_HEADER_BYTES);
             let mut response_frame = BytesMut::new();
-            let first_request_id = receive_ping(&mut framed).await?;
+            let first_request_id = receive_ping(&mut stream, &mut read_buffer).await?;
             started_tx.send(()).map_err(|()| {
                 io::Error::other(format!(
                     "gateway saturation observer for backend {peer} was dropped"
@@ -593,22 +681,10 @@ mod tests {
             release_rx.await.map_err(|error| {
                 io::Error::other(format!("gateway release signal failed: {error}"))
             })?;
-            send_pong(
-                &mut framed,
-                first_request_id,
-                &mut response_payload,
-                &mut response_frame,
-            )
-            .await?;
+            send_pong(&mut stream, first_request_id, &mut response_frame).await?;
 
-            let second_request_id = receive_ping(&mut framed).await?;
-            send_pong(
-                &mut framed,
-                second_request_id,
-                &mut response_payload,
-                &mut response_frame,
-            )
-            .await?;
+            let second_request_id = receive_ping(&mut stream, &mut read_buffer).await?;
+            send_pong(&mut stream, second_request_id, &mut response_frame).await?;
             Ok::<(), io::Error>(())
         });
 
@@ -622,26 +698,34 @@ mod tests {
         )
         .await?;
         let first_pool = pool.clone();
-        let first = tokio::spawn(async move { first_pool.execute(EngineRequest::Ping).await });
+        let first = tokio::spawn(async move {
+            let mut output = BytesMut::new();
+            first_pool
+                .execute_v2(V2Opcode::Ping, &[], 1, &mut output)
+                .await?;
+            Ok::<BytesMut, KvError>(output)
+        });
         started_rx.await?;
 
-        let saturated = pool.execute(EngineRequest::Ping).await;
-        assert_eq!(
-            saturated,
-            EngineResponse::Error {
-                code: EngineErrorCode::BACKPRESSURE,
-                message: String::from("gateway target pool is saturated"),
-            }
-        );
+        let mut saturated = BytesMut::new();
+        pool.execute_v2(V2Opcode::Ping, &[], 2, &mut saturated)
+            .await?;
+        let (status, payload) = decode_response(&saturated)?;
+        assert_eq!(status, V2Status::Error);
+        assert!(matches!(
+            decode_v2_error_payload(payload),
+            Ok(KvError::RemoteEngine { code, ref message })
+                if code == EngineErrorCode::BACKPRESSURE.as_u16()
+                    && message == "gateway target pool is saturated"
+        ));
 
         release_tx
             .send(())
             .map_err(|()| io::Error::other("gateway held request ended before release"))?;
-        assert_eq!(first.await?, EngineResponse::Pong);
-        assert_eq!(
-            pool.execute(EngineRequest::Ping).await,
-            EngineResponse::Pong
-        );
+        assert_eq!(decode_response(&first.await??)?.0, V2Status::Ok);
+        let mut reused = BytesMut::new();
+        pool.execute_v2(V2Opcode::Ping, &[], 3, &mut reused).await?;
+        assert_eq!(decode_response(&reused)?.0, V2Status::Ok);
         backend.await??;
         Ok(())
     }

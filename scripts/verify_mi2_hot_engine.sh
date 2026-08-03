@@ -55,7 +55,7 @@ run_step "[mi2] library check" \
   'cargo check --lib -j "$ULTRA_KV_VERIFY_BUILD_JOBS"'
 run_step "[mi2] common HOT contract and targeted server" \
   'cargo test --test mi2_hot_engine -j "$ULTRA_KV_VERIFY_BUILD_JOBS"'
-run_step "[mi2] Shared-Nothing Native v1 dispatch and client validation" '
+run_step "[mi2] Shared-Nothing Native v2 dispatch and client validation" '
 cargo test --lib interfaces::tcp::shared_nothing_server::tests \
   -j "$ULTRA_KV_VERIFY_BUILD_JOBS"
 cargo test --lib sdk::sharded_client::tests \
@@ -77,7 +77,7 @@ run_step "[mi2] HOT process lifecycle" \
     main_binary_selects_the_independent_hot_service \
     -j "$ULTRA_KV_VERIFY_BUILD_JOBS" -- --exact
 cargo test --test main_binary \
-    main_binary_exposes_shared_nothing_through_native_v1 \
+    main_binary_exposes_shared_nothing_through_native_v2 \
     -j "$ULTRA_KV_VERIFY_BUILD_JOBS" -- --exact'
 run_step "[mi2] autonomous DashMap zero-allocation GET" \
   'cargo test --test allocation_hot_path \

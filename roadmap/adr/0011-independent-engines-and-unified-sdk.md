@@ -92,7 +92,7 @@ auditable.
 
 ## Compatibility
 
-Shared-Nothing can expose Native v1 explicitly for compatibility. Official
+Shared-Nothing can expose Native v2 explicitly for compatibility. Official
 independent endpoints and the unified gateway use v2. The historical hybrid
 runtime remains reachable only through tests and benchmark profiles. Existing
 snapshots stay immutable until MI.8 provides a versioned migration.
@@ -122,7 +122,7 @@ No legacy path is removed merely because an independent engine compiles.
 - One process with five conditionals in `KvUseCase`: rejected because it keeps
   layouts and release cycles coupled.
 - Immediate removal of `StorageClass` and `SET_POLICY`: rejected because it
-  would break Native v1 and historical behavior without migration evidence.
+  would break Native v2 and historical behavior without migration evidence.
 
 ## Verification
 

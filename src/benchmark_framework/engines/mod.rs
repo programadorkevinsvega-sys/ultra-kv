@@ -588,9 +588,9 @@ async fn start_targeted_hot(
 
     Ok(StartedEngine {
         kind,
-        name: String::from("UltraKV (HOT DashMap, native v1)"),
+        name: String::from("UltraKV (HOT DashMap, native v2)"),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        protocol: String::from("UltraKV Native v1/Wincode"),
+        protocol: String::from("UltraKV Native v2/Direct Binary"),
         endpoint,
         data_dir: engine_dir.to_path_buf(),
         disk_device: String::new(),
@@ -620,9 +620,9 @@ async fn start_external_targeted_hot(
 
     Ok(StartedEngine {
         kind,
-        name: String::from("UltraKV (HOT DashMap, native v1, remote)"),
+        name: String::from("UltraKV (HOT DashMap, native v2, remote)"),
         version: String::from("unreported-remote"),
-        protocol: String::from("UltraKV Native v1/Wincode"),
+        protocol: String::from("UltraKV Native v2/Direct Binary"),
         endpoint: endpoint.to_string(),
         data_dir: engine_dir.to_path_buf(),
         disk_device: remote_probe.disk_device.clone(),
@@ -714,7 +714,7 @@ async fn start_ultrakv_with_runtime_and_faults(
         kind,
         name: kind.display().to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        protocol: String::from("UltraKV Native v1/Wincode"),
+        protocol: String::from("UltraKV Native v2/Direct Binary"),
         endpoint: bind_addr.clone(),
         data_dir,
         disk_device,
@@ -782,9 +782,9 @@ async fn start_shared_nothing(
 
     Ok(StartedEngine {
         kind,
-        name: String::from("UltraKV (HOT Shared-Nothing, native v1)"),
+        name: String::from("UltraKV (HOT Shared-Nothing, native v2)"),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        protocol: String::from("UltraKV Native v1/Wincode"),
+        protocol: String::from("UltraKV Native v2/Direct Binary"),
         endpoint: endpoints[0].clone(),
         data_dir,
         disk_device: String::new(),
@@ -1433,10 +1433,10 @@ impl EngineConnection for TargetedUltraKvConnection {
         self.client
             .execute_pipeline(&self.requests, &mut self.protocol_responses)
             .await
-            .context("native HOT v1 pipeline failed")?;
+            .context("native HOT v2 pipeline failed")?;
         if self.protocol_responses.len() != operations.len() {
             bail!(
-                "native HOT v1 pipeline returned {} responses for {} operations",
+                "native HOT v2 pipeline returned {} responses for {} operations",
                 self.protocol_responses.len(),
                 operations.len()
             );
@@ -2029,9 +2029,9 @@ while True:
                 tcp_idle_timeout_ms: 5_000,
                 tcp_io_timeout_ms: 5_000,
                 shutdown_grace_ms: 5_000,
-                tcp_v1_pipeline_max_ops: 64,
-                tcp_v1_pipeline_max_bytes: 16 * 1024 * 1024,
-                tcp_v1_pipeline_max_micros: 1_000,
+                tcp_v2_pipeline_max_ops: 64,
+                tcp_v2_pipeline_max_bytes: 16 * 1024 * 1024,
+                tcp_v2_pipeline_max_micros: 1_000,
                 tcp_busy_poll_micros: 0,
                 cache_max_entries: 32,
                 cache_memory_limit_bytes: u64::MAX,
@@ -2371,7 +2371,7 @@ keyspace_hits:not-a-number
             kind: EngineKind::UltraKvRam,
             name: "fault fixture".into(),
             version: "test".into(),
-            protocol: "UltraKV Native v1/Wincode".into(),
+            protocol: "UltraKV Native v2/Direct Binary".into(),
             endpoint: server.addr.clone(),
             data_dir: temp.path().to_path_buf(),
             disk_device: String::new(),
@@ -2713,7 +2713,7 @@ keyspace_hits:not-a-number
             kind: EngineKind::UltraKvRam,
             name: EngineKind::UltraKvRam.display().to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            protocol: "UltraKV Native v1/Wincode".to_string(),
+            protocol: "UltraKV Native v2/Direct Binary".to_string(),
             endpoint: server.addr.clone(),
             data_dir: server._dir.path().to_path_buf(),
             disk_device: String::new(),
@@ -2971,7 +2971,7 @@ keyspace_hits:not-a-number
                 .with_context(|| format!("start local engine {}", kind.id()))?;
             assert_eq!(engine.kind, kind);
             assert!(engine.pid().is_some());
-            assert_eq!(engine.protocol, "UltraKV Native v1/Wincode");
+            assert_eq!(engine.protocol, "UltraKV Native v2/Direct Binary");
             let mut connection = engine.connect().await?;
             connection.set(b"owned", b"value", None).await?;
             assert_eq!(connection.get(b"owned").await?, Some(b"value".to_vec()));

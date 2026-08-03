@@ -589,7 +589,6 @@ En la VM cliente use el endpoint de datos y el endpoint embebido. El cliente
 lee el mismo `ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN` desde su `.env`:
 
 ```bash
-ULTRA_KV_BENCH_TARGETED_HOT=true \
 cargo run --release -- benchmark \
   --engines ultrakv_ram,redis_memory \
   --scenarios get \

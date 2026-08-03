@@ -513,7 +513,7 @@ async fn main_binary_serves_authenticated_metrics_without_sidecar()
 }
 
 #[tokio::test]
-async fn main_binary_exposes_shared_nothing_through_native_v1()
+async fn main_binary_exposes_shared_nothing_through_native_v2()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let endpoints = vec![reserve_endpoint()?, reserve_endpoint()?];
