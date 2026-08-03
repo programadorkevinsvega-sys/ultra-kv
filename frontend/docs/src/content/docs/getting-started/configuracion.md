@@ -19,10 +19,30 @@ esenciales para una primera puesta en marcha.
 
 ## Configuración del runtime
 
-- `ULTRA_KV_RUNTIME_WORKER_THREADS=auto`: detecta núcleos físicos acotados por
-  el presupuesto lógico de CPU del proceso/cgroup.
-- `ULTRA_KV_RUNTIME_WORKER_AFFINITY`: `none`, `physical`, `logical` o un
-  cpuset explícito.
+El perfil oficial para producción general debe declararse explícitamente:
+
+```dotenv
+ULTRA_KV_RUNTIME_WORKER_THREADS=auto
+ULTRA_KV_RUNTIME_WORKER_AFFINITY=physical
+```
+
+Detecta los núcleos físicos permitidos por el proceso/cgroup y fija un worker
+Tokio por núcleo. Fue el perfil con mejor combinación de throughput, p99 y
+cambios de contexto desde C1 hasta C64 en la campaña AWS de afinidad.
+UltraKV no aplica fallback: si falta cualquiera de las dos variables, el
+arranque falla de forma explícita.
+
+El arranque informa los workers Tokio creados, afinidad efectiva y CPU
+permitidas. En benchmarks remotos, el agente valida esos workers por nombre y
+el reporte schema 12 los separa del numero total de threads del proceso. Usa
+`Tokio workers created` para evaluar el runtime; `Engine total process threads`
+tambien incluye main, auxiliares y blocking threads.
+
+Para cargas dedicadas y sostenidas alrededor de C124 puede evaluarse
+`logical + logical`. Alcanzó 2,165 millones GET/s, pero consumió más CPU y
+generó aproximadamente nueve veces más cambios de contexto que `auto + none`.
+No es el perfil oficial y debe validarse de nuevo en el hardware y carga
+objetivo. La afinidad también acepta `none` o un cpuset explícito.
 
 ## Ejecución de benchmarks
 

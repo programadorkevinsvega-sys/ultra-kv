@@ -278,7 +278,7 @@ async fn run_with_faults(args: &[String], faults: &impl BenchmarkFaults) -> Resu
     let html_path = output_root.join("report.html");
 
     let mut report = BenchmarkReport {
-        schema_version: 11,
+        schema_version: 12,
         generated_at_unix_ms,
         config,
         machine,
@@ -1327,13 +1327,13 @@ fn benchmark_methodology(
                 "generator cpuset requested={}; engine cpuset requested={}; observed per-run \
                  Cpus_allowed_list is recorded for both processes and is authoritative; generator \
                  runtime workers={}; generator worker affinity={}; generator global queue \
-                 interval={}; generator event interval={}; remote engine runtime settings \
-                 (worker count, worker affinity, scheduler intervals, and TCP busy poll) are \
-                 unreported by the metrics agent and must be taken from the backend deployment \
-                 configuration",
+                 interval={}; generator event interval={}; the authenticated metrics agent reports \
+                 UltraKV workers requested, workers observed, worker affinity, worker CPU set, \
+                 allowed CPU set, and available physical/logical CPUs; remote scheduler intervals \
+                 and TCP busy poll remain deployment configuration",
                 config.generator_cpuset.as_deref().unwrap_or("unrestricted"),
                 config.engine_cpuset.as_deref().unwrap_or("unrestricted"),
-                environment_value("ULTRA_KV_RUNTIME_WORKER_THREADS", "auto"),
+                environment_value("ULTRA_KV_RUNTIME_WORKER_THREADS", "missing-required"),
                 environment_value("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "none"),
                 environment_value("ULTRA_KV_BENCH_GENERATOR_GLOBAL_QUEUE_INTERVAL", "auto"),
                 environment_value("ULTRA_KV_BENCH_GENERATOR_EVENT_INTERVAL", "auto"),
@@ -1350,8 +1350,8 @@ fn benchmark_methodology(
                 config.engine_cpuset.as_deref().unwrap_or("unrestricted"),
                 environment_value("BENCH_CPU_LIMIT", "unspecified"),
                 environment_value("BENCH_ENGINE_CPUSET", "unrestricted"),
-                environment_value("ULTRA_KV_RUNTIME_WORKER_THREADS", "auto"),
-                environment_value("ULTRA_KV_RUNTIME_WORKER_AFFINITY", "none"),
+                environment_value("ULTRA_KV_RUNTIME_WORKER_THREADS", "missing-required"),
+                environment_value("ULTRA_KV_RUNTIME_WORKER_AFFINITY", "missing-required"),
                 environment_value("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "none"),
                 environment_value("ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL", "auto"),
                 environment_value("ULTRA_KV_RUNTIME_EVENT_INTERVAL", "auto"),
@@ -1754,6 +1754,7 @@ async fn run_single_case_internal(
         Some(affinity) => affinity.to_string(),
         None => pid.map(cpu_affinity).transpose()?.unwrap_or_default(),
     };
+    let engine_runtime = engine.runtime_topology().cloned();
     let load_generator_cpu_affinity = cpu_affinity(load_generator_pid)?;
     let disk_before = sample_diskstats(engine.disk_device.as_str());
     let mut engine_perf = if remote_metrics.is_none() {
@@ -2023,6 +2024,7 @@ async fn run_single_case_internal(
         latency_us,
         monitored_pid: engine.monitored_pid(),
         monitored_cpu_affinity,
+        engine_runtime,
         load_generator_pid: Some(load_generator_pid),
         load_generator_cpu_affinity,
         disk_device: engine.disk_device.clone(),
@@ -4137,6 +4139,7 @@ mod tests {
             },
             monitored_pid: None,
             monitored_cpu_affinity: String::new(),
+            engine_runtime: None,
             load_generator_pid: None,
             load_generator_cpu_affinity: String::new(),
             disk_device: String::new(),
@@ -4292,13 +4295,9 @@ mod tests {
         assert!(
             remote_methodology
                 .cpu_affinity
-                .contains("remote engine runtime settings")
+                .contains("metrics agent reports UltraKV workers requested")
         );
-        assert!(
-            remote_methodology
-                .cpu_affinity
-                .contains("unreported by the metrics agent")
-        );
+        assert!(remote_methodology.cpu_affinity.contains("workers observed"));
         assert!(
             !remote_methodology
                 .cpu_affinity
@@ -5370,7 +5369,7 @@ core id : 0
         assert!(!report_dir.join("checkpoint.json").exists());
         let report: serde_json::Value =
             serde_json::from_slice(std::fs::read(report_dir.join("report.json"))?.as_slice())?;
-        assert_eq!(report["schema_version"], 11);
+        assert_eq!(report["schema_version"], 12);
         assert_eq!(report["runs"].as_array().map(Vec::len), Some(2));
         assert!(
             report["methodology"]["preparation_lifecycle"]

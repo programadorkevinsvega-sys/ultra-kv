@@ -20,6 +20,7 @@ use crate::domain::entities::storage::StorageClass;
 use crate::interfaces::dto::engine_messages::{EngineRequest, EngineResponse};
 use crate::interfaces::dto::messages::DetailedEngineStats;
 use crate::sdk::{KvClient, ShardedKvClient};
+use crate::shared::cpu::RuntimeTopology;
 use crate::shared::engine_target::EngineTarget;
 
 #[derive(Debug, Clone, Copy)]
@@ -164,6 +165,12 @@ impl StartedEngine {
         self.remote_probe
             .as_ref()
             .map(|probe| probe.cpu_affinity.as_str())
+    }
+
+    pub fn runtime_topology(&self) -> Option<&RuntimeTopology> {
+        self.remote_probe
+            .as_ref()
+            .and_then(|probe| probe.runtime_topology.as_ref())
     }
 
     pub async fn connect(&self) -> Result<Box<dyn EngineConnection>> {

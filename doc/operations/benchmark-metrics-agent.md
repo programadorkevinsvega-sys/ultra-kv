@@ -12,7 +12,9 @@ El agente mide el arbol de un unico PID configurado:
 - CPU total, user y kernel;
 - RSS promedio y maximo, incluido RSS incremental durante preparacion;
 - cambios de contexto voluntarios e involuntarios;
-- migraciones y numero de hilos;
+- migraciones y numero total de hilos del proceso;
+- para UltraKV, workers solicitados, workers Tokio observados, afinidad y
+  topologia de CPU permitida;
 - bytes de I/O del proceso y, si se configura un dispositivo, IOPS y MB/s;
 - ciclos, instrucciones, IPC, ramas y cache mediante `perf` en modo `auto` o
   `required`.
@@ -29,6 +31,17 @@ Estos quedan fijados al arrancar. El runner solo envia el modo PMU y el par de
 alias L2, que vuelven a validarse en el servidor antes de invocar `perf`.
 Tambien valida el ejecutable y el tiempo de inicio de `/proc/<pid>/stat`, por lo
 que un PID reutilizado invalida el agente hasta reiniciarlo.
+
+Cuando el ejecutable objetivo es exactamente `ultra-kv`, el agente exige
+`ULTRA_KV_RUNTIME_WORKER_THREADS` y `ULTRA_KV_RUNTIME_WORKER_AFFINITY`, resuelve
+ambas contra el `Cpus_allowed_list` real y cuenta los threads
+`ukv-worker-*`. Una diferencia entre configuracion y observacion aborta el
+arranque del agente. No existe un valor alternativo ni una inferencia basada en
+el numero total de threads del proceso.
+
+La topologia se identifica como `physical_core_smt` cuando `/proc/cpuinfo`
+permite agrupar CPU por socket/core. Si el guest solo publica vCPU, se informa
+`logical_vcpu` y los nucleos fisicos disponibles quedan como `n/a`.
 
 El control usa un token obligatorio de al menos 32 bytes, comparacion de tiempo
 constante, tramas de hasta 64 KiB, conexiones acotadas, una sola sesion activa
@@ -123,6 +136,11 @@ ULTRA_KV_BENCH_METRICS_AGENT_CPUSET=auto
 ULTRA_KV_BENCH_METRICS_AGENT_MAX_CONNECTIONS=16
 ULTRA_KV_BENCH_METRICS_AGENT_SESSION_TIMEOUT_SECS=120
 ```
+
+El backend y el agente deben cargar el mismo archivo de entorno. El arranque
+combinado ya cumple este contrato. Al iniciar correctamente, ambos imprimen la
+topologia efectiva. El reporte schema 12 la presenta por separado de `Engine
+total process threads`, que incluye main, auxiliares y blocking threads.
 
 El valor estático de `TARGET_PID` se ignora únicamente dentro del lanzador. Para
 arranque manual, siga usando el flujo explícito:

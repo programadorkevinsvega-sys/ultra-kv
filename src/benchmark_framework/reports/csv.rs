@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::benchmark_framework::model::BenchmarkReport;
+use crate::shared::cpu::format_cpu_set;
 
 pub fn write_csv(report: &BenchmarkReport, path: &Path) -> Result<()> {
     let mut file = std::fs::File::create(path)
@@ -46,6 +47,16 @@ pub(super) fn write_csv_to_writer(
         "max_us",
         "monitored_pid",
         "monitored_cpu_affinity",
+        "runtime_workers_requested",
+        "runtime_workers_created",
+        "runtime_affinity_requested",
+        "runtime_worker_cpu_set",
+        "runtime_allowed_cpu_set",
+        "runtime_cpu_topology_mode",
+        "runtime_available_physical_cores",
+        "runtime_available_logical_cpus",
+        "runtime_host_physical_cores",
+        "runtime_host_logical_cpus",
         "load_generator_pid",
         "load_generator_cpu_affinity",
         "disk_device",
@@ -72,8 +83,8 @@ pub(super) fn write_csv_to_writer(
         "voluntary_context_switches",
         "involuntary_context_switches",
         "cpu_migrations",
-        "engine_thread_count_start",
-        "engine_thread_count_end",
+        "engine_total_process_thread_count_start",
+        "engine_total_process_thread_count_end",
         "engine_hardware_counter_status",
         "engine_hardware_counter_reason",
         "engine_cycles",
@@ -109,8 +120,8 @@ pub(super) fn write_csv_to_writer(
         "generator_voluntary_context_switches",
         "generator_involuntary_context_switches",
         "generator_cpu_migrations",
-        "generator_thread_count_start",
-        "generator_thread_count_end",
+        "generator_total_process_thread_count_start",
+        "generator_total_process_thread_count_end",
         "generator_hardware_counter_status",
         "generator_hardware_counter_reason",
         "generator_cycles",
@@ -180,6 +191,7 @@ pub(super) fn write_csv_to_writer(
     writer.flush()?;
 
     for run in &report.runs {
+        let runtime = run.engine_runtime.as_ref();
         writer.write_record([
             run.engine.clone(),
             format!("{:?}", run.engine_kind),
@@ -210,6 +222,39 @@ pub(super) fn write_csv_to_writer(
                 .map(|pid| pid.to_string())
                 .unwrap_or_default(),
             run.monitored_cpu_affinity.clone(),
+            runtime
+                .map(|topology| topology.workers_requested.clone())
+                .unwrap_or_default(),
+            runtime
+                .map(|topology| topology.workers_created.to_string())
+                .unwrap_or_default(),
+            runtime
+                .map(|topology| topology.affinity_requested.clone())
+                .unwrap_or_default(),
+            runtime
+                .map(|topology| format_cpu_set(&topology.worker_cpu_ids))
+                .unwrap_or_default(),
+            runtime
+                .map(|topology| format_cpu_set(&topology.allowed_cpu_ids))
+                .unwrap_or_default(),
+            runtime
+                .map(|topology| topology.cpu_topology_mode.as_str().to_string())
+                .unwrap_or_default(),
+            runtime
+                .and_then(|topology| topology.available_physical_cores)
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            runtime
+                .map(|topology| topology.available_logical_cpus.to_string())
+                .unwrap_or_default(),
+            runtime
+                .and_then(|topology| topology.host_physical_cores)
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            runtime
+                .and_then(|topology| topology.host_logical_cpus)
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
             run.load_generator_pid
                 .map(|pid| pid.to_string())
                 .unwrap_or_default(),

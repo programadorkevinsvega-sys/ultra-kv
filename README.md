@@ -286,9 +286,50 @@ permanezcan en disco.
 
 ### Runtime y afinidad
 
-`ULTRA_KV_RUNTIME_WORKER_THREADS=auto` selecciona núcleos físicos detectados,
-acotados por el presupuesto lógico del proceso o cgroup. `logical` usa todos
-los CPUs lógicos disponibles y un entero fija una cantidad explícita.
+El perfil oficial y recomendado para producción general debe declararse
+explícitamente:
+
+```dotenv
+ULTRA_KV_RUNTIME_WORKER_THREADS=auto
+ULTRA_KV_RUNTIME_WORKER_AFFINITY=physical
+```
+
+`auto` selecciona núcleos físicos detectados, acotados por el presupuesto
+lógico del proceso o cgroup, y `physical` fija un worker Tokio por núcleo
+físico disponible. Este perfil obtuvo el mayor throughput y menor p99 desde C1
+hasta C64 en la campaña AWS de afinidad con un millón de claves, valores de 256
+bytes, pipeline 16 y tres repeticiones.
+
+No existe fallback para estas variables. Si falta cualquiera de ellas, UltraKV
+rechaza el arranque en lugar de elegir silenciosamente otro perfil.
+
+Al arrancar, UltraKV publica la topologia efectiva del runtime: seleccion
+solicitada, workers Tokio creados, afinidad solicitada, CPU asignadas a workers,
+CPU permitidas por proceso/cgroup y nucleos fisicos/logicos detectados. En una
+campana remota, el agente autentificado vuelve a resolver esa configuracion y
+cuenta los threads `ukv-worker-*`; aborta si la cantidad observada no coincide.
+El modo `physical_core_smt` confirma topologia fisica visible;
+`logical_vcpu` declara que el hipervisor solo expone vCPU y deja el conteo
+fisico como `n/a`.
+Los reportes schema 12 muestran esta topologia en `Engine Runtime
+Configuration`. El campo `Engine total process threads` del diagnostico del
+scheduler incluye main, auxiliares y cualquier blocking thread, por lo que no
+debe interpretarse como cantidad de workers Tokio.
+
+En un host dedicado con concurrencia extrema sostenida puede evaluarse este
+perfil explícito:
+
+```dotenv
+ULTRA_KV_RUNTIME_WORKER_THREADS=logical
+ULTRA_KV_RUNTIME_WORKER_AFFINITY=logical
+```
+
+En C124 alcanzó 2,165 millones GET/s, pero consumió más CPU y produjo
+aproximadamente nueve veces más cambios de contexto por millón de operaciones
+que `auto + none`. Por tanto, `logical + logical` no sustituye el perfil
+oficial: requiere evidencia A/B representativa del hardware y la carga
+de producción. Un entero continúa permitiendo fijar una cantidad explícita de
+workers.
 
 La afinidad acepta `none`, `physical`, `logical` o un cpuset como `0,2-3`. La
 afinidad y los intervalos de scheduler del generador de benchmark son

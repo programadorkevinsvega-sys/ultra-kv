@@ -24,7 +24,11 @@ use crate::benchmark_framework::metrics::process::{
     snapshot, start_sampling,
 };
 use crate::benchmark_framework::model::{CpuEfficiencyStats, HardwareCounterMode, SystemStats};
-use crate::shared::cpu::{allowed_logical_cpu_ids, parse_cpu_set};
+use crate::bootstrap::config::{RuntimeWorkerAffinity, RuntimeWorkerThreads};
+use crate::shared::cpu::{
+    RuntimeTopology, TOKIO_WORKER_THREAD_PREFIX, allowed_logical_cpu_ids, format_cpu_set,
+    parse_cpu_set,
+};
 
 const MAX_CONTROL_FRAME_BYTES: usize = 64 * 1024;
 const MIN_TOKEN_BYTES: usize = 32;
@@ -78,6 +82,8 @@ pub struct RemoteAgentProbe {
     pub cpu_affinity: String,
     pub agent_cpu_affinity: String,
     pub disk_device: String,
+    #[serde(default)]
+    pub runtime_topology: Option<RuntimeTopology>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +93,8 @@ pub struct RemoteMeasurement {
     pub agent_cpu_affinity: String,
     pub disk_device: String,
     pub elapsed_secs: f64,
+    #[serde(default)]
+    pub runtime_topology: Option<RuntimeTopology>,
     pub system: SystemStats,
     pub cpu_efficiency: CpuEfficiencyStats,
 }
@@ -141,6 +149,7 @@ struct AgentState {
     agent_cpu_affinity: String,
     reserved_cpu: Option<usize>,
     reserved_cpu_group: Vec<usize>,
+    runtime_topology: Option<RuntimeTopology>,
     session_timeout: Duration,
     active: Mutex<Option<ActiveSession>>,
 }
@@ -383,6 +392,7 @@ impl AgentState {
         let executable = resolve_executable(config.target_pid)?;
         validate_expected_executable(executable.as_str(), config.expected_executable.as_str())?;
         let start_time_ticks = process_start_time_ticks(config.target_pid)?;
+        let runtime_topology = target_runtime_topology(config.target_pid, executable.as_str())?;
         if !config.disk_device.is_empty() {
             read_diskstats(config.disk_device.as_str())
                 .with_context(|| format!("validate disk device `{}`", config.disk_device))?;
@@ -400,6 +410,7 @@ impl AgentState {
             reserved_cpu_group: affinity
                 .map(|binding| binding.isolation_group.clone())
                 .unwrap_or_default(),
+            runtime_topology,
             session_timeout: config.session_timeout,
             active: Mutex::new(None),
         })
@@ -476,6 +487,7 @@ impl AgentState {
             cpu_affinity: cpu_affinity(self.target.pid)?,
             agent_cpu_affinity: self.agent_cpu_affinity.clone(),
             disk_device: self.disk_device.clone(),
+            runtime_topology: self.runtime_topology.clone(),
         })
     }
 
@@ -544,6 +556,7 @@ impl AgentState {
             agent_cpu_affinity: self.agent_cpu_affinity.clone(),
             disk_device: self.disk_device.clone(),
             elapsed_secs,
+            runtime_topology: self.runtime_topology.clone(),
             system,
             cpu_efficiency,
         })
@@ -626,14 +639,32 @@ pub async fn run_metrics_agent(
     reaper.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut handlers = JoinSet::new();
     println!(
-        "benchmark metrics agent listening on {} target_pid={} executable={} target_cpuset={} agent_cpuset={}",
+        "benchmark metrics agent listening on {} target_pid={} executable={} target_cpuset={} agent_cpuset={}{}",
         listener
             .local_addr()
             .context("resolve metrics-agent address")?,
         state.target.pid,
         state.target.executable,
         cpu_affinity(state.target.pid)?,
-        state.agent_cpu_affinity
+        state.agent_cpu_affinity,
+        state
+            .runtime_topology
+            .as_ref()
+            .map_or_else(String::new, |topology| {
+                format!(
+                    " runtime_workers={} workers_requested={} worker_affinity={} worker_cpus={} \
+                 topology_mode={} available_physical_cores={} available_logical_cpus={}",
+                    topology.workers_created,
+                    topology.workers_requested,
+                    topology.affinity_requested,
+                    format_cpu_set(&topology.worker_cpu_ids),
+                    topology.cpu_topology_mode.as_str(),
+                    topology
+                        .available_physical_cores
+                        .map_or_else(|| String::from("unavailable"), |value| value.to_string()),
+                    topology.available_logical_cpus,
+                )
+            })
     );
 
     loop {
@@ -907,13 +938,6 @@ fn select_least_loaded_cpu_from_samples(
         .context("metrics-agent CPU candidate set is empty")
 }
 
-fn format_cpu_set(cpus: &[usize]) -> String {
-    cpus.iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 async fn write_frame<T: Serialize>(stream: &mut TcpStream, value: &T) -> Result<()> {
     let payload = serde_json::to_vec(value).context("serialize metrics-agent frame")?;
     if payload.len() > MAX_CONTROL_FRAME_BYTES {
@@ -1023,6 +1047,67 @@ fn resolve_executable(pid: u32) -> Result<String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+fn target_runtime_topology(pid: u32, executable: &str) -> Result<Option<RuntimeTopology>> {
+    if !is_ultrakv_executable(executable) {
+        return Ok(None);
+    }
+
+    let worker_selection =
+        RuntimeWorkerThreads::parse(required_env("ULTRA_KV_RUNTIME_WORKER_THREADS")?.as_str())
+            .context("parse target runtime worker count")?;
+    let affinity =
+        RuntimeWorkerAffinity::parse(required_env("ULTRA_KV_RUNTIME_WORKER_AFFINITY")?.as_str())
+            .context("parse target runtime worker affinity")?;
+    let allowed_cpus = parse_cpu_set(cpu_affinity(pid)?.as_str())?;
+    let configured_workers = worker_selection
+        .resolve_for_allowed(&allowed_cpus)
+        .context("resolve target runtime worker count")?;
+    let observed_workers = count_named_threads(pid, TOKIO_WORKER_THREAD_PREFIX)?;
+    validate_runtime_worker_count(configured_workers, observed_workers)?;
+    let worker_cpus = affinity
+        .resolve_for_allowed(configured_workers, &allowed_cpus)
+        .context("resolve target runtime worker affinity")?;
+    Ok(Some(RuntimeTopology::capture(
+        worker_selection.config_value(),
+        observed_workers,
+        affinity.config_value(),
+        worker_cpus,
+        allowed_cpus,
+    )?))
+}
+
+fn validate_runtime_worker_count(configured: usize, observed: usize) -> Result<()> {
+    if observed != configured {
+        bail!(
+            "target runtime worker mismatch: configured={configured} observed={observed}; restart the target and metrics agent with the same environment"
+        );
+    }
+    Ok(())
+}
+
+fn is_ultrakv_executable(executable: &str) -> bool {
+    Path::new(executable)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "ultra-kv")
+}
+
+fn count_named_threads(pid: u32, prefix: &str) -> Result<usize> {
+    let task_dir = format!("/proc/{pid}/task");
+    let mut count = 0usize;
+    for entry in std::fs::read_dir(task_dir.as_str())
+        .with_context(|| format!("read thread list for PID {pid}"))?
+    {
+        let entry = entry.with_context(|| format!("read thread entry for PID {pid}"))?;
+        let name = std::fs::read_to_string(entry.path().join("comm"))
+            .with_context(|| format!("read thread name for PID {pid}"))?;
+        if name.trim_end().starts_with(prefix) {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
+}
+
 fn validate_expected_executable(observed: &str, expected: &str) -> Result<()> {
     let matches = if expected.contains('/') {
         Path::new(observed) == Path::new(expected)
@@ -1076,10 +1161,11 @@ mod tests {
 
     use super::{
         CpuTimeSample, CpuTopologyMode, MIN_TOKEN_BYTES, MetricsAgentConfig,
-        MetricsAgentCpuAffinity, RemoteMetricsClient, RemotePerfPlan, constant_time_eq,
-        exclusive_cpu_candidates, new_session_id, parse_cpu_time_samples,
-        resolve_cpu_isolation_groups, run_metrics_agent, select_least_loaded_cpu_from_samples,
-        validate_expected_executable, validate_perf_plan, validate_token,
+        MetricsAgentCpuAffinity, RemoteMetricsClient, RemotePerfPlan, TOKIO_WORKER_THREAD_PREFIX,
+        constant_time_eq, count_named_threads, exclusive_cpu_candidates, is_ultrakv_executable,
+        new_session_id, parse_cpu_time_samples, resolve_cpu_isolation_groups, run_metrics_agent,
+        select_least_loaded_cpu_from_samples, validate_expected_executable, validate_perf_plan,
+        validate_runtime_worker_count, validate_token,
     };
     use crate::benchmark_framework::model::HardwareCounterMode;
     use std::collections::{BTreeMap, HashSet};
@@ -1121,6 +1207,35 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn ultrakv_identity_and_named_worker_count_are_exact() {
+        assert!(is_ultrakv_executable("/opt/ultrakv/ultra-kv"));
+        assert!(!is_ultrakv_executable("/opt/ultrakv/ultra-kv-old"));
+        assert!(!is_ultrakv_executable(
+            "/opt/ultrakv/benchmark_metrics_agent"
+        ));
+        assert!(validate_runtime_worker_count(3, 3).is_ok());
+        assert!(validate_runtime_worker_count(3, 2).is_err());
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::Builder::new()
+            .name(format!("{TOKIO_WORKER_THREAD_PREFIX}test"))
+            .spawn(move || {
+                ready_tx.send(()).expect("announce named worker");
+                release_rx.recv().expect("release named worker");
+            })
+            .expect("spawn named worker");
+        ready_rx.recv().expect("named worker ready");
+        assert!(
+            count_named_threads(std::process::id(), TOKIO_WORKER_THREAD_PREFIX)
+                .expect("count named workers")
+                >= 1
+        );
+        release_tx.send(()).expect("release worker");
+        worker.join().expect("join named worker");
     }
 
     #[test]
@@ -1271,6 +1386,7 @@ mod tests {
         let probe = probe.expect("agent becomes ready");
         assert_eq!(probe.target_pid, std::process::id());
         assert!(!probe.agent_cpu_affinity.is_empty());
+        assert!(probe.runtime_topology.is_none());
         assert!(client.snapshot().await.expect("snapshot").rss_bytes > 0);
         let session = client
             .start(RemotePerfPlan {
@@ -1284,6 +1400,7 @@ mod tests {
         let measurement = client.stop(session, 1_000).await.expect("stop session");
         assert_eq!(measurement.target_pid, std::process::id());
         assert_eq!(measurement.agent_cpu_affinity, probe.agent_cpu_affinity);
+        assert!(measurement.runtime_topology.is_none());
         assert!(measurement.system.ram_max_bytes > 0);
 
         let bad_client = RemoteMetricsClient::new(endpoint, "b".repeat(MIN_TOKEN_BYTES), 1_000)

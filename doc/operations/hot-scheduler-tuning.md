@@ -40,6 +40,48 @@ buffers or multiple syscalls per batch.
 
 ## CPU Placement
 
+The adopted general-production profile must be configured explicitly:
+
+```dotenv
+ULTRA_KV_RUNTIME_WORKER_THREADS=auto
+ULTRA_KV_RUNTIME_WORKER_AFFINITY=physical
+```
+
+In the remote AWS affinity campaign (one million keys, 256-byte values,
+pipeline 16, three repeats), this profile delivered the best throughput and
+p99 from C1 through C64. Keep it as the default.
+There is no runtime fallback: startup fails when either variable is absent.
+
+At startup, UltraKV prints the requested worker policy, the Tokio workers it
+created, requested affinity, worker CPU set, process/cgroup allowed CPU set,
+and available physical/logical CPU counts. Remote benchmark schema 12 carries
+the same authoritative topology through the authenticated metrics agent. The
+agent counts the named `ukv-worker-*` threads and refuses to start when that
+observation differs from the required configuration.
+
+`physical_core_smt` means physical core/SMT topology is visible.
+`logical_vcpu` means the guest exposes only logical vCPUs; reports keep
+available physical cores as `n/a` instead of relabeling vCPUs as physical.
+
+Do not infer Tokio worker count from `Engine total process threads`. That
+`/proc` counter also includes the main thread, auxiliary runtime threads, and
+any blocking threads that exist at the sampling boundary. Use `Tokio workers
+created` in `Engine Runtime Configuration` for worker comparisons.
+
+For a dedicated host with sustained extreme concurrency, explicitly test:
+
+```dotenv
+ULTRA_KV_RUNTIME_WORKER_THREADS=logical
+ULTRA_KV_RUNTIME_WORKER_AFFINITY=logical
+```
+
+At C124 it reached 2,164,630 GET/s versus 1,545,076 for `auto + physical` and
+1,981,370 for `auto + none`, with p99 of 1,281 us. That peak required about
+4.76 engine cores and 15,304 context switches per million operations. It used
+about nine times the context switches of `auto + none` and reduced engine
+efficiency from 632,943 to 454,321 ops/s/core. It is therefore an explicit
+maximum-throughput profile, not the official production profile.
+
 Run the server and load generator on disjoint logical CPUs. On the current
 four-core/eight-thread host, first map physical and sibling CPUs with:
 

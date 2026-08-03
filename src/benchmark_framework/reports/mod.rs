@@ -16,6 +16,7 @@ mod tests {
         ScenarioKind, StorageMetrics, SummaryEntry, SummaryReport, SystemStats, WinnerEntry,
         WorkloadMetrics,
     };
+    use crate::shared::cpu::{RuntimeCpuTopologyMode, RuntimeTopology};
 
     use super::{csv, html, json, markdown};
 
@@ -40,12 +41,16 @@ mod tests {
         assert!(csv.contains("ops_per_engine_core"));
         assert!(csv.contains("engine_cycles_per_operation"));
         assert!(csv.contains("generator_llc_miss_percent"));
+        assert!(csv.contains("runtime_workers_created"));
+        assert!(csv.contains("engine_total_process_thread_count_start"));
 
         let html = fs::read_to_string(html_path).expect("read HTML");
         assert!(html.contains("<tbody><tr><td>get</td><td>16</td>"));
         assert!(html.contains("UltraKV (Hybrid) 0.1.0 (Native v1/Wincode)"));
         assert!(html.contains("Engine And Storage Metrics"));
         assert!(html.contains("Runtime And Scheduler Diagnostics"));
+        assert!(html.contains("Engine Runtime Configuration"));
+        assert!(html.contains("Tokio workers created"));
         assert!(html.contains("Memory Footprint"));
         assert!(html.contains("CPU Efficiency Summary"));
         assert!(html.contains("Per-Run Hardware Counters"));
@@ -57,7 +62,8 @@ mod tests {
         );
 
         let json = fs::read_to_string(json_path).expect("read JSON");
-        assert!(json.contains("\"schema_version\": 11"));
+        assert!(json.contains("\"schema_version\": 12"));
+        assert!(json.contains("\"workers_created\": 3"));
         assert!(json.contains("\"cycles_per_operation\": 100.0"));
         assert!(json.contains("\"write_amplification\": 2.0"));
         assert!(json.contains("\"load_generator_system\""));
@@ -67,6 +73,8 @@ mod tests {
         assert!(markdown.contains("## Engine And Storage Metrics"));
         assert!(markdown.contains("| 0 | UltraKV (Hybrid) | get | 2 | 0 |"));
         assert!(markdown.contains("## Runtime And Scheduler Diagnostics"));
+        assert!(markdown.contains("## Engine Runtime Configuration"));
+        assert!(markdown.contains("Engine total process threads"));
         assert!(markdown.contains("## Memory Footprint"));
         assert!(markdown.contains("## CPU Efficiency Summary"));
         assert!(markdown.contains("## Per-Run Hardware Counters"));
@@ -161,7 +169,7 @@ mod tests {
         let engine = EngineKind::UltraKvHybrid;
         let scenario = ScenarioKind::Get;
         let mut report = BenchmarkReport {
-            schema_version: 11,
+            schema_version: 12,
             generated_at_unix_ms: 1,
             config: BenchmarkConfig {
                 engines: vec![engine],
@@ -241,6 +249,18 @@ mod tests {
                 },
                 monitored_pid: Some(42),
                 monitored_cpu_affinity: "0-3".to_string(),
+                engine_runtime: Some(RuntimeTopology {
+                    workers_requested: "auto".to_string(),
+                    workers_created: 3,
+                    affinity_requested: "physical".to_string(),
+                    worker_cpu_ids: vec![1, 2, 3],
+                    allowed_cpu_ids: vec![1, 2, 3, 5, 6, 7],
+                    cpu_topology_mode: RuntimeCpuTopologyMode::PhysicalCoreSmt,
+                    available_physical_cores: Some(3),
+                    available_logical_cpus: 6,
+                    host_physical_cores: Some(4),
+                    host_logical_cpus: Some(8),
+                }),
                 load_generator_pid: Some(24),
                 load_generator_cpu_affinity: "4-7".to_string(),
                 disk_device: "nvme0n1".to_string(),

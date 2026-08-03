@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::benchmark_framework::model::BenchmarkReport;
+use crate::shared::cpu::format_cpu_set;
 
 pub fn write_markdown(report: &BenchmarkReport, path: &Path) -> Result<()> {
     let mut out = String::new();
@@ -394,9 +395,54 @@ pub fn write_markdown(report: &BenchmarkReport, path: &Path) -> Result<()> {
         );
     }
 
+    out.push_str("\n## Engine Runtime Configuration\n\n");
+    out.push_str(
+        "| Engine | Workers requested | Tokio workers created | Affinity requested | Worker CPU set | Allowed CPU set | Topology mode | Available physical cores | Available logical CPUs | Host physical cores | Host logical CPUs |\n",
+    );
+    out.push_str("|---|---:|---:|---|---|---|---|---:|---:|---:|---:|\n");
+    let mut reported_engines = std::collections::BTreeSet::new();
+    for run in &report.runs {
+        if !reported_engines.insert(run.engine.clone()) {
+            continue;
+        }
+        if let Some(runtime) = run.engine_runtime.as_ref() {
+            out.push_str(
+                format!(
+                    "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                    run.engine,
+                    runtime.workers_requested,
+                    runtime.workers_created,
+                    runtime.affinity_requested,
+                    format_cpu_set(&runtime.worker_cpu_ids),
+                    format_cpu_set(&runtime.allowed_cpu_ids),
+                    runtime.cpu_topology_mode.as_str(),
+                    runtime
+                        .available_physical_cores
+                        .map_or_else(|| String::from("n/a"), |value| value.to_string()),
+                    runtime.available_logical_cpus,
+                    runtime
+                        .host_physical_cores
+                        .map_or_else(|| String::from("n/a"), |value| value.to_string()),
+                    runtime
+                        .host_logical_cpus
+                        .map_or_else(|| String::from("n/a"), |value| value.to_string()),
+                )
+                .as_str(),
+            );
+        } else {
+            out.push_str(
+                format!(
+                    "| {} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |\n",
+                    run.engine
+                )
+                .as_str(),
+            );
+        }
+    }
+
     out.push_str("\n## Runtime And Scheduler Diagnostics\n\n");
     out.push_str(
-        "| Seq | Engine | C | R | Engine PID/CPU set | Engine host % / cores | Engine user/sys cores | Engine threads | Engine migrations | Engine ctx V/I | Generator PID/CPU set | Generator host % / cores | Generator threads | Generator migrations | Generator ctx V/I |\n",
+        "| Seq | Engine | C | R | Engine PID/CPU set | Engine host % / cores | Engine user/sys cores | Engine total process threads | Engine migrations | Engine ctx V/I | Generator PID/CPU set | Generator host % / cores | Generator total process threads | Generator migrations | Generator ctx V/I |\n",
     );
     out.push_str("|---:|---|---:|---:|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|\n");
     for run in &report.runs {

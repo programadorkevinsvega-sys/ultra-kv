@@ -140,7 +140,7 @@ ULTRA_KV_BENCH_TARGETED_HOT=true cargo run --release -- benchmark \
 No generalices una cifra a todos los workloads. Compara GET, PUT y Mixed para
 cada concurrencia relevante, sin ignorar p99/p99.9, errores, CPU, RAM, context
 switches ni escalabilidad.
-Los reportes schema 11 leen de vuelta toda la precarga y comparan byte a byte
+Los reportes schema 12 leen de vuelta toda la precarga y comparan byte a byte
 cada GET medido. Un valor ausente, alterado o un fallo de transporte aborta la
 campana; no se genera evidencia competitiva a partir de lecturas incorrectas.
 También registran RSS vacío post-reset, RSS cargado post-prefill, incremento,

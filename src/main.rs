@@ -24,7 +24,10 @@ use ultra_kv::interfaces::tcp::{
     SharedNothingServer, SharedNothingServerConfig, TcpKvServer, TcpServerConfig, UnifiedGateway,
     UnifiedGatewayConfig, run_shared_nothing_server_from_env,
 };
-use ultra_kv::shared::cpu::pin_current_thread;
+use ultra_kv::shared::cpu::{
+    RuntimeTopology, TOKIO_BLOCKING_THREAD_PREFIX, TOKIO_WORKER_THREAD_PREFIX,
+    allowed_logical_cpu_ids, format_cpu_set, pin_current_thread,
+};
 use ultra_kv::{EngineTarget, KvError, KvResult};
 
 #[global_allocator]
@@ -116,54 +119,92 @@ fn build_multithread_runtime(
     global_queue_interval: RuntimeGlobalQueueInterval,
     event_interval: RuntimeEventInterval,
 ) -> KvResult<tokio::runtime::Runtime> {
-    let worker_threads = RuntimeWorkerThreads::from_env()?.resolve();
-    let worker_cpus = Arc::new(affinity.resolve(worker_threads)?);
+    let worker_selection = RuntimeWorkerThreads::from_env()?;
+    let allowed_cpus = allowed_logical_cpu_ids().map_err(KvError::from)?;
+    let worker_threads = worker_selection.resolve_for_allowed(&allowed_cpus)?;
+    let worker_cpus = Arc::new(affinity.resolve_for_allowed(worker_threads, &allowed_cpus)?);
+    let topology = RuntimeTopology::capture(
+        worker_selection.config_value(),
+        worker_threads,
+        affinity.config_value(),
+        worker_cpus.as_ref().clone(),
+        allowed_cpus,
+    )
+    .map_err(KvError::from)?;
     let next_worker = Arc::new(AtomicUsize::new(0));
+    let next_thread_name = Arc::new(AtomicUsize::new(0));
     let (startup_tx, startup_rx) = mpsc::sync_channel(worker_threads);
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder.worker_threads(worker_threads).enable_all();
+    let name_sequence = Arc::clone(&next_thread_name);
+    builder.thread_name_fn(move || {
+        let index = name_sequence.fetch_add(1, Ordering::Relaxed);
+        if index < worker_threads {
+            format!("{TOKIO_WORKER_THREAD_PREFIX}{index}")
+        } else {
+            format!("{TOKIO_BLOCKING_THREAD_PREFIX}{}", index - worker_threads)
+        }
+    });
     if let RuntimeGlobalQueueInterval::Exact(interval) = global_queue_interval {
         builder.global_queue_interval(interval);
     }
     if let RuntimeEventInterval::Exact(interval) = event_interval {
         builder.event_interval(interval);
     }
-    if !worker_cpus.is_empty() {
-        let callback_cpus = Arc::clone(&worker_cpus);
-        let callback_index = Arc::clone(&next_worker);
-        let callback_startup = startup_tx.clone();
-        builder.on_thread_start(move || {
-            // ORDEN: each runtime thread only needs a unique ticket; Relaxed is sufficient.
-            let index = callback_index.fetch_add(1, Ordering::Relaxed);
-            if let Some(cpu) = callback_cpus.get(index) {
-                let result = pin_current_thread(*cpu).map_err(|error| {
-                    format!("pin Tokio worker {index} to CPU {cpu} failed: {error}")
-                });
-                // Extra blocking threads can start after the receiver is intentionally dropped.
-                drop(callback_startup.send(result));
-            }
+    let callback_cpus = Arc::clone(&worker_cpus);
+    let callback_index = Arc::clone(&next_worker);
+    let callback_startup = startup_tx.clone();
+    builder.on_thread_start(move || {
+        // ORDEN: each runtime thread only needs a unique ticket; Relaxed is sufficient.
+        let index = callback_index.fetch_add(1, Ordering::Relaxed);
+        if index >= worker_threads {
+            return;
+        }
+        let result = callback_cpus.get(index).map_or(Ok(()), |cpu| {
+            pin_current_thread(*cpu)
+                .map_err(|error| format!("pin Tokio worker {index} to CPU {cpu} failed: {error}"))
         });
-    }
+        // Extra blocking threads can start after the receiver is intentionally dropped.
+        drop(callback_startup.send(result));
+    });
     drop(startup_tx);
     let runtime = builder.build().map_err(KvError::from)?;
-    if !worker_cpus.is_empty() {
-        for worker_index in 0..worker_threads {
-            match startup_rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    drop(runtime);
-                    return Err(KvError::Message(error));
-                }
-                Err(receive_error) => {
-                    drop(runtime);
-                    return Err(KvError::Message(format!(
-                        "Tokio worker {worker_index} affinity acknowledgement failed: \
-                         {receive_error}"
-                    )));
-                }
+    for worker_index in 0..worker_threads {
+        match startup_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                drop(runtime);
+                return Err(KvError::Message(error));
+            }
+            Err(receive_error) => {
+                drop(runtime);
+                return Err(KvError::Message(format!(
+                    "Tokio worker {worker_index} startup acknowledgement failed: {receive_error}"
+                )));
             }
         }
     }
+    println!(
+        "UltraKV runtime configuration: workers_requested={} workers_created={} \
+         affinity={} worker_cpus={} allowed_cpus={} topology_mode={} available_physical_cores={} \
+         available_logical_cpus={} host_physical_cores={} host_logical_cpus={}",
+        topology.workers_requested,
+        topology.workers_created,
+        topology.affinity_requested,
+        format_cpu_set(&topology.worker_cpu_ids),
+        format_cpu_set(&topology.allowed_cpu_ids),
+        topology.cpu_topology_mode.as_str(),
+        topology
+            .available_physical_cores
+            .map_or_else(|| String::from("unavailable"), |value| value.to_string()),
+        topology.available_logical_cpus,
+        topology
+            .host_physical_cores
+            .map_or_else(|| String::from("unavailable"), |value| value.to_string()),
+        topology
+            .host_logical_cpus
+            .map_or_else(|| String::from("unavailable"), |value| value.to_string()),
+    );
     Ok(runtime)
 }
 

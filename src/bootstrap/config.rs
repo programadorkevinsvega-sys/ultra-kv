@@ -15,7 +15,7 @@ use crate::infrastructure::protocol::{
 use crate::shared::capacity::{detect_memory_capacity, parse_byte_size, parse_memory_limit};
 use crate::shared::cpu::{
     allowed_logical_cpu_ids, detected_physical_core_count, detected_physical_cpu_ids,
-    logical_cpu_count, parse_cpu_set,
+    format_cpu_set, logical_cpu_count, parse_cpu_set, physical_cpu_ids_for_allowed,
 };
 use crate::shared::environment::load_dotenv;
 use crate::shared::error::{KvError, KvResult};
@@ -60,19 +60,34 @@ pub enum RuntimeWorkerAffinity {
 }
 
 impl RuntimeWorkerAffinity {
+    pub fn config_value(&self) -> String {
+        match self {
+            Self::None => String::from("none"),
+            Self::Physical => String::from("physical"),
+            Self::Logical => String::from("logical"),
+            Self::Explicit(cpus) => format_cpu_set(cpus),
+        }
+    }
+
     pub fn from_env() -> KvResult<Self> {
-        Self::from_env_key("ULTRA_KV_RUNTIME_WORKER_AFFINITY", "none")
+        Self::from_env_key("ULTRA_KV_RUNTIME_WORKER_AFFINITY")
     }
 
     pub fn from_benchmark_generator_env() -> KvResult<Self> {
-        Self::from_env_key("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY", "none")
+        Self::from_env_key("ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY")
     }
 
-    fn from_env_key(key: &'static str, default: &'static str) -> KvResult<Self> {
+    fn from_env_key(key: &'static str) -> KvResult<Self> {
         load_dotenv()?;
-        let value = match env::var(key) {
+        Self::from_env_value(key, env::var(key))
+    }
+
+    fn from_env_value(key: &'static str, value: Result<String, env::VarError>) -> KvResult<Self> {
+        let value = match value {
             Ok(value) => value,
-            Err(env::VarError::NotPresent) => String::from(default),
+            Err(env::VarError::NotPresent) => {
+                return Err(KvError::Message(format!("{key} is required")));
+            }
             Err(env::VarError::NotUnicode(_)) => {
                 return Err(KvError::InvalidConfig(
                     "runtime worker affinity must be valid UTF-8",
@@ -98,16 +113,24 @@ impl RuntimeWorkerAffinity {
     }
 
     pub fn resolve(&self, worker_threads: usize) -> KvResult<Vec<usize>> {
-        if worker_threads == 0 {
+        let allowed = allowed_logical_cpu_ids().map_err(KvError::from)?;
+        self.resolve_for_allowed(worker_threads, &allowed)
+    }
+
+    pub fn resolve_for_allowed(
+        &self,
+        worker_threads: usize,
+        allowed: &[usize],
+    ) -> KvResult<Vec<usize>> {
+        if worker_threads == 0 || allowed.is_empty() {
             return Err(KvError::InvalidConfig(
-                "runtime affinity requires at least one worker",
+                "runtime affinity requires workers and allowed CPUs",
             ));
         }
-        let allowed = allowed_logical_cpu_ids().map_err(KvError::from)?;
         let selected = match self {
             Self::None => return Ok(Vec::new()),
-            Self::Physical => detected_physical_cpu_ids().map_err(KvError::from)?,
-            Self::Logical => allowed.clone(),
+            Self::Physical => physical_cpu_ids_for_allowed(allowed).map_err(KvError::from)?,
+            Self::Logical => allowed.to_vec(),
             Self::Explicit(cpus) => {
                 if cpus.iter().any(|cpu| !allowed.contains(cpu)) {
                     return Err(KvError::InvalidConfig(
@@ -131,9 +154,17 @@ impl RuntimeWorkerThreads {
 
     pub fn from_env() -> KvResult<Self> {
         load_dotenv()?;
-        let value = match env::var("ULTRA_KV_RUNTIME_WORKER_THREADS") {
+        Self::from_env_value(env::var("ULTRA_KV_RUNTIME_WORKER_THREADS"))
+    }
+
+    fn from_env_value(value: Result<String, env::VarError>) -> KvResult<Self> {
+        let value = match value {
             Ok(value) => value,
-            Err(env::VarError::NotPresent) => String::from("auto"),
+            Err(env::VarError::NotPresent) => {
+                return Err(KvError::Message(String::from(
+                    "ULTRA_KV_RUNTIME_WORKER_THREADS is required",
+                )));
+            }
             Err(env::VarError::NotUnicode(_)) => {
                 return Err(KvError::InvalidConfig(
                     "ULTRA_KV_RUNTIME_WORKER_THREADS must be valid UTF-8",
@@ -163,6 +194,14 @@ impl RuntimeWorkerThreads {
         }
     }
 
+    pub fn config_value(self) -> String {
+        match self {
+            Self::Auto => String::from("auto"),
+            Self::Logical => String::from("logical"),
+            Self::Exact(workers) => workers.to_string(),
+        }
+    }
+
     pub fn resolve(self) -> usize {
         match self {
             Self::Auto => detected_physical_cpu_ids()
@@ -171,6 +210,22 @@ impl RuntimeWorkerThreads {
             Self::Logical => logical_cpu_count(),
             Self::Exact(workers) => workers,
         }
+    }
+
+    pub fn resolve_for_allowed(self, allowed: &[usize]) -> KvResult<usize> {
+        if allowed.is_empty() {
+            return Err(KvError::InvalidConfig(
+                "runtime workers require at least one allowed CPU",
+            ));
+        }
+        Ok(match self {
+            Self::Auto => physical_cpu_ids_for_allowed(allowed)
+                .map_err(KvError::from)?
+                .len()
+                .max(1),
+            Self::Logical => allowed.len(),
+            Self::Exact(workers) => workers,
+        })
     }
 }
 
@@ -1156,6 +1211,11 @@ mod tests {
 
     #[test]
     fn runtime_worker_selection_is_explicit_bounded_and_resolvable() {
+        assert!(matches!(
+            RuntimeWorkerThreads::from_env_value(Err(env::VarError::NotPresent)),
+            Err(crate::shared::error::KvError::Message(message))
+                if message == "ULTRA_KV_RUNTIME_WORKER_THREADS is required"
+        ));
         assert_eq!(
             RuntimeWorkerThreads::parse(" auto ").expect("automatic physical workers"),
             RuntimeWorkerThreads::Auto
@@ -1198,6 +1258,14 @@ mod tests {
 
     #[test]
     fn runtime_worker_affinity_is_explicit_and_cgroup_bounded() {
+        assert!(matches!(
+            RuntimeWorkerAffinity::from_env_value(
+                "ULTRA_KV_RUNTIME_WORKER_AFFINITY",
+                Err(env::VarError::NotPresent),
+            ),
+            Err(crate::shared::error::KvError::Message(message))
+                if message == "ULTRA_KV_RUNTIME_WORKER_AFFINITY is required"
+        ));
         assert_eq!(
             RuntimeWorkerAffinity::parse(" none ").expect("disabled affinity"),
             RuntimeWorkerAffinity::None

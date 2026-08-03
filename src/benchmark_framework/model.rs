@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::shared::cpu::RuntimeTopology;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ScenarioKind {
     Get,
@@ -388,6 +390,8 @@ pub struct RunResult {
     pub monitored_pid: Option<u32>,
     #[serde(default)]
     pub monitored_cpu_affinity: String,
+    #[serde(default)]
+    pub engine_runtime: Option<RuntimeTopology>,
     #[serde(default)]
     pub load_generator_pid: Option<u32>,
     #[serde(default)]

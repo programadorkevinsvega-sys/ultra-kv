@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::benchmark_framework::model::BenchmarkReport;
+use crate::shared::cpu::format_cpu_set;
 
 pub fn write_html(report: &BenchmarkReport, path: &Path) -> Result<()> {
     let disk_devices = report
@@ -188,6 +189,42 @@ pub fn write_html(report: &BenchmarkReport, path: &Path) -> Result<()> {
             .as_str(),
         );
     }
+    let mut runtime_rows = String::new();
+    let mut reported_runtime_engines = std::collections::BTreeSet::new();
+    for run in &report.runs {
+        if !reported_runtime_engines.insert(run.engine.clone()) {
+            continue;
+        }
+        let row = match run.engine_runtime.as_ref() {
+            Some(runtime) => format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>\
+                 <td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                run.engine,
+                runtime.workers_requested,
+                runtime.workers_created,
+                runtime.affinity_requested,
+                format_cpu_set(&runtime.worker_cpu_ids),
+                format_cpu_set(&runtime.allowed_cpu_ids),
+                runtime.cpu_topology_mode.as_str(),
+                runtime
+                    .available_physical_cores
+                    .map_or_else(|| String::from("n/a"), |value| value.to_string()),
+                runtime.available_logical_cpus,
+                runtime
+                    .host_physical_cores
+                    .map_or_else(|| String::from("n/a"), |value| value.to_string()),
+                runtime
+                    .host_logical_cpus
+                    .map_or_else(|| String::from("n/a"), |value| value.to_string()),
+            ),
+            None => format!(
+                "<tr><td>{}</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td>\
+                 <td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td></tr>",
+                run.engine
+            ),
+        };
+        runtime_rows.push_str(row.as_str());
+    }
     let mut scheduler_rows = String::new();
     for run in &report.runs {
         scheduler_rows.push_str(
@@ -357,10 +394,20 @@ pub fn write_html(report: &BenchmarkReport, path: &Path) -> Result<()> {
   </div>
 
   <div class=\"card\">
+    <h2>Engine Runtime Configuration</h2>
+    <table>
+      <thead>
+        <tr><th>Engine</th><th>Workers requested</th><th>Tokio workers created</th><th>Affinity requested</th><th>Worker CPU set</th><th>Allowed CPU set</th><th>Topology mode</th><th>Available physical cores</th><th>Available logical CPUs</th><th>Host physical cores</th><th>Host logical CPUs</th></tr>
+      </thead>
+      <tbody>{}</tbody>
+    </table>
+  </div>
+
+  <div class=\"card\">
     <h2>Runtime And Scheduler Diagnostics</h2>
     <table>
       <thead>
-        <tr><th>Seq</th><th>Engine</th><th>C</th><th>R</th><th>Engine PID / CPU set</th><th>Engine host % / cores</th><th>Engine user / sys cores</th><th>Engine threads</th><th>Engine migrations</th><th>Engine ctx V / I</th><th>Generator PID / CPU set</th><th>Generator host % / cores</th><th>Generator threads</th><th>Generator migrations</th><th>Generator ctx V / I</th></tr>
+        <tr><th>Seq</th><th>Engine</th><th>C</th><th>R</th><th>Engine PID / CPU set</th><th>Engine host % / cores</th><th>Engine user / sys cores</th><th>Engine total process threads</th><th>Engine migrations</th><th>Engine ctx V / I</th><th>Generator PID / CPU set</th><th>Generator host % / cores</th><th>Generator total process threads</th><th>Generator migrations</th><th>Generator ctx V / I</th></tr>
       </thead>
       <tbody>{}</tbody>
     </table>
@@ -440,6 +487,7 @@ pub fn write_html(report: &BenchmarkReport, path: &Path) -> Result<()> {
         efficiency_summary_rows,
         hardware_rows,
         storage_rows,
+        runtime_rows,
         scheduler_rows,
         to_list(&report.analysis.winners),
         to_list(&report.analysis.bottlenecks),

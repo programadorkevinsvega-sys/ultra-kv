@@ -46,19 +46,28 @@ Con `ULTRA_KV_ENGINE=all` se abren simultáneamente los cinco motores y el
 gateway. El endpoint `6390` recibe el mismo protocolo Native v1 y dirige cada operación
 según su `target`; no almacena datos ni sustituye al endpoint propietario.
 
-`ULTRA_KV_RUNTIME_WORKER_THREADS=auto` usa los núcleos físicos detectados y
-respeta el presupuesto lógico visible para el proceso o cgroup. `logical` usa
-todas las CPU lógicas disponibles y un entero fija explícitamente el número de
-workers. `ULTRA_KV_RUNTIME_WORKER_AFFINITY=physical` fija cada worker Tokio a
-un core físico permitido; `none`, `logical` y un cpuset como `0,2-3` son
-alternativas explícitas. El generador usa su propia variable
+El perfil oficial combina `ULTRA_KV_RUNTIME_WORKER_THREADS=auto` con
+`ULTRA_KV_RUNTIME_WORKER_AFFINITY=physical` y debe declararse explícitamente:
+usa los núcleos físicos detectados, respeta el presupuesto lógico visible para
+el proceso o cgroup y fija cada worker Tokio a un core físico permitido. No
+existe fallback; la ausencia de cualquiera de las variables impide el arranque.
+Este es el perfil de producción general porque conservó la mejor combinación
+de throughput, p99 y scheduler desde C1 hasta C64 en la campaña AWS de afinidad.
+
+`logical + logical` usa todas las CPU lógicas disponibles. Es una alternativa
+explícita para hosts dedicados con concurrencia extrema sostenida: alcanzó
+2,165 millones GET/s en C124, pero consumió más CPU y generó aproximadamente
+nueve veces más cambios de contexto que `auto + none`. Un entero y un cpuset
+como `0,2-3` permiten ajustes explícitos que siempre requieren evidencia A/B.
+El generador usa su propia variable
 `ULTRA_KV_BENCH_GENERATOR_WORKER_AFFINITY`, por lo que cliente y motor no se
 confunden. Shared-Nothing conserva su topología owner-thread y no utiliza este
 pool Tokio multithread.
 
-Los reportes schema 11 separan RSS vacío post-reset, RSS cargado post-prefill,
+Los reportes schema 12 separan RSS vacío post-reset, RSS cargado post-prefill,
 bytes incrementales por clave, operaciones por núcleo del motor y operaciones
-por núcleo total del benchmark, y registran la profundidad de pipeline. Una
+por núcleo total del benchmark, registran la profundidad de pipeline y separan
+workers Tokio observados del total de threads del proceso. Una
 optimización de memoria no se acepta si rompe contratos o degrada los
 presupuestos aprobados de throughput y p99.
 

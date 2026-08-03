@@ -1,6 +1,100 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 
+use serde::{Deserialize, Serialize};
+
+pub const TOKIO_WORKER_THREAD_PREFIX: &str = "ukv-worker-";
+pub const TOKIO_BLOCKING_THREAD_PREFIX: &str = "ukv-block-";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeCpuTopologyMode {
+    #[default]
+    PhysicalCoreSmt,
+    LogicalVcpu,
+}
+
+impl RuntimeCpuTopologyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PhysicalCoreSmt => "physical_core_smt",
+            Self::LogicalVcpu => "logical_vcpu",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RuntimeTopology {
+    pub workers_requested: String,
+    pub workers_created: usize,
+    pub affinity_requested: String,
+    pub worker_cpu_ids: Vec<usize>,
+    pub allowed_cpu_ids: Vec<usize>,
+    pub cpu_topology_mode: RuntimeCpuTopologyMode,
+    pub available_physical_cores: Option<usize>,
+    pub available_logical_cpus: usize,
+    pub host_physical_cores: Option<usize>,
+    pub host_logical_cpus: Option<usize>,
+}
+
+impl RuntimeTopology {
+    pub fn capture(
+        workers_requested: String,
+        workers_created: usize,
+        affinity_requested: String,
+        worker_cpu_ids: Vec<usize>,
+        allowed_cpu_ids: Vec<usize>,
+    ) -> io::Result<Self> {
+        if workers_requested.is_empty()
+            || affinity_requested.is_empty()
+            || workers_created == 0
+            || allowed_cpu_ids.is_empty()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "runtime topology requires workers and allowed CPUs",
+            ));
+        }
+        if worker_cpu_ids
+            .iter()
+            .any(|cpu| !allowed_cpu_ids.contains(cpu))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "runtime worker CPU set exceeds allowed CPUs",
+            ));
+        }
+        if affinity_requested != "none" && worker_cpu_ids.len() != workers_created {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "runtime worker CPU set must identify every pinned worker",
+            ));
+        }
+        let cpu_info = std::fs::read_to_string("/proc/cpuinfo")?;
+        let physical_cpu_ids = parse_physical_cpu_ids(&cpu_info, &allowed_cpu_ids);
+        let (cpu_topology_mode, available_physical_cores) = if physical_cpu_ids.is_empty() {
+            (RuntimeCpuTopologyMode::LogicalVcpu, None)
+        } else {
+            (
+                RuntimeCpuTopologyMode::PhysicalCoreSmt,
+                Some(physical_cpu_ids.len()),
+            )
+        };
+        Ok(Self {
+            workers_requested,
+            workers_created,
+            affinity_requested,
+            worker_cpu_ids,
+            cpu_topology_mode,
+            available_physical_cores,
+            available_logical_cpus: allowed_cpu_ids.len(),
+            host_physical_cores: parse_physical_core_count(&cpu_info),
+            host_logical_cpus: parse_logical_cpu_count(&cpu_info),
+            allowed_cpu_ids,
+        })
+    }
+}
+
 pub fn available_parallelism_or_one(parallelism: std::io::Result<std::num::NonZeroUsize>) -> usize {
     parallelism.map_or(1, std::num::NonZeroUsize::get)
 }
@@ -46,14 +140,26 @@ pub fn allowed_logical_cpu_ids() -> io::Result<Vec<usize>> {
 pub fn detected_physical_cpu_ids() -> io::Result<Vec<usize>> {
     let allowed = allowed_logical_cpu_ids()?;
     let cpu_info = std::fs::read_to_string("/proc/cpuinfo")?;
-    let selected = parse_physical_cpu_ids(&cpu_info, &allowed);
+    Ok(physical_cpu_ids_for_allowed_from(&cpu_info, &allowed))
+}
+
+pub fn physical_cpu_ids_for_allowed(allowed: &[usize]) -> io::Result<Vec<usize>> {
+    if allowed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "allowed CPU set must not be empty",
+        ));
+    }
+    let cpu_info = std::fs::read_to_string("/proc/cpuinfo")?;
+    Ok(physical_cpu_ids_for_allowed_from(&cpu_info, allowed))
+}
+
+fn physical_cpu_ids_for_allowed_from(raw: &str, allowed: &[usize]) -> Vec<usize> {
+    let selected = parse_physical_cpu_ids(raw, allowed);
     if selected.is_empty() {
-        Ok(allowed
-            .into_iter()
-            .take(detected_physical_core_count())
-            .collect())
+        allowed.to_vec()
     } else {
-        Ok(selected)
+        selected
     }
 }
 
@@ -203,14 +309,57 @@ pub fn parse_physical_core_count(raw: &str) -> Option<usize> {
     (!cores.is_empty()).then_some(cores.len())
 }
 
+pub fn parse_logical_cpu_count(raw: &str) -> Option<usize> {
+    let processors = raw
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.trim() == "processor")
+        .filter_map(|(_, value)| value.trim().parse::<usize>().ok())
+        .collect::<HashSet<_>>();
+    (!processors.is_empty()).then_some(processors.len())
+}
+
+pub fn format_cpu_set(cpus: &[usize]) -> String {
+    if cpus.is_empty() {
+        return String::from("none");
+    }
+    let mut cpus = cpus.to_vec();
+    cpus.sort_unstable();
+    cpus.dedup();
+    let mut components = Vec::new();
+    let mut start = cpus[0];
+    let mut end = cpus[0];
+    for cpu in cpus.into_iter().skip(1) {
+        if cpu == end.saturating_add(1) {
+            end = cpu;
+            continue;
+        }
+        push_cpu_range(&mut components, start, end);
+        start = cpu;
+        end = cpu;
+    }
+    push_cpu_range(&mut components, start, end);
+    components.join(",")
+}
+
+fn push_cpu_range(components: &mut Vec<String>, start: usize, end: usize) {
+    if start == end {
+        components.push(start.to_string());
+    } else {
+        components.push(format!("{start}-{end}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
 
     use super::{
-        allowed_logical_cpu_ids, available_parallelism_or_one, detected_physical_core_count,
-        logical_cpu_count, parse_cpu_set, parse_physical_core_count, parse_physical_cpu_ids,
-        pin_current_thread, set_current_thread_affinity,
+        RuntimeCpuTopologyMode, RuntimeTopology, allowed_logical_cpu_ids,
+        available_parallelism_or_one, detected_physical_core_count, format_cpu_set,
+        logical_cpu_count, parse_cpu_set, parse_logical_cpu_count, parse_physical_core_count,
+        parse_physical_cpu_ids, physical_cpu_ids_for_allowed_from, pin_current_thread,
+        set_current_thread_affinity,
     };
 
     #[test]
@@ -245,6 +394,61 @@ mod tests {
         assert_eq!(parse_physical_cpu_ids(topology, &[0, 1, 4, 5]), [0, 1]);
         assert_eq!(parse_physical_cpu_ids(topology, &[4, 5]), [4, 5]);
         assert!(parse_physical_cpu_ids("model name: fixture", &[0]).is_empty());
+        assert_eq!(
+            physical_cpu_ids_for_allowed_from("model name: fixture", &[1, 3]),
+            [1, 3]
+        );
+        assert_eq!(format_cpu_set(&[7, 1, 3, 2, 6, 5]), "1-3,5-7");
+        assert_eq!(format_cpu_set(&[]), "none");
+        assert_eq!(parse_logical_cpu_count(topology), Some(4));
+        assert_eq!(parse_logical_cpu_count("model name: fixture"), None);
+
+        let allowed = allowed_logical_cpu_ids().expect("current allowed CPUs");
+        let runtime = RuntimeTopology::capture(
+            String::from("auto"),
+            1,
+            String::from("none"),
+            Vec::new(),
+            allowed.clone(),
+        )
+        .expect("runtime topology");
+        assert_eq!(runtime.available_logical_cpus, allowed.len());
+        assert!(matches!(
+            runtime.cpu_topology_mode,
+            RuntimeCpuTopologyMode::PhysicalCoreSmt | RuntimeCpuTopologyMode::LogicalVcpu
+        ));
+        assert_eq!(RuntimeCpuTopologyMode::LogicalVcpu.as_str(), "logical_vcpu");
+        assert!(
+            RuntimeTopology::capture(
+                String::new(),
+                1,
+                String::from("none"),
+                Vec::new(),
+                allowed.clone(),
+            )
+            .is_err()
+        );
+        assert!(
+            RuntimeTopology::capture(
+                String::from("1"),
+                1,
+                String::from("physical"),
+                Vec::new(),
+                allowed.clone(),
+            )
+            .is_err()
+        );
+        let outside = allowed.iter().copied().max().unwrap_or(0).saturating_add(1);
+        assert!(
+            RuntimeTopology::capture(
+                String::from("1"),
+                1,
+                String::from("logical"),
+                vec![outside],
+                allowed,
+            )
+            .is_err()
+        );
 
         let allowed = allowed_logical_cpu_ids().expect("current allowed CPUs");
         let cpu = allowed[0];
