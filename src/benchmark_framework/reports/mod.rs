@@ -43,6 +43,9 @@ mod tests {
         assert!(csv.contains("generator_llc_miss_percent"));
         assert!(csv.contains("runtime_workers_created"));
         assert!(csv.contains("engine_total_process_thread_count_start"));
+        assert!(csv.contains("machine_host_logical_cpus"));
+        assert!(csv.contains("generator_available_logical_cpus"));
+        assert!(csv.contains(",4,8,true,2,4,true,"));
 
         let html = fs::read_to_string(html_path).expect("read HTML");
         assert!(html.contains("<tbody><tr><td>get</td><td>16</td>"));
@@ -55,6 +58,12 @@ mod tests {
         assert!(html.contains("CPU Efficiency Summary"));
         assert!(html.contains("Per-Run Hardware Counters"));
         assert!(html.contains("0-3"));
+        assert!(html.contains(
+            "Machine host: test-host / CPU test-cpu / 4 physical cores / 8 logical CPUs / SMT true"
+        ));
+        assert!(html.contains(
+            "Load-generator CPU availability: 2 physical cores / 4 logical CPUs / SMT true"
+        ));
         assert!(
             html.contains(
                 "metrics=false; logging=false; OTEL=false; profiling=false; RUST_LOG=info"
@@ -62,7 +71,9 @@ mod tests {
         );
 
         let json = fs::read_to_string(json_path).expect("read JSON");
-        assert!(json.contains("\"schema_version\": 12"));
+        assert!(json.contains("\"schema_version\": 13"));
+        assert!(json.contains("\"host_logical_cpus\": 8"));
+        assert!(json.contains("\"available_logical_cpus\": 4"));
         assert!(json.contains("\"workers_created\": 3"));
         assert!(json.contains("\"cycles_per_operation\": 100.0"));
         assert!(json.contains("\"write_amplification\": 2.0"));
@@ -78,6 +89,10 @@ mod tests {
         assert!(markdown.contains("## Memory Footprint"));
         assert!(markdown.contains("## CPU Efficiency Summary"));
         assert!(markdown.contains("## Per-Run Hardware Counters"));
+        assert!(markdown.contains("Machine host: `test-host`; CPU: `test-cpu`; physical cores: `4`; logical CPUs: `8`; SMT: `true`"));
+        assert!(markdown.contains(
+            "Load-generator CPU availability: physical cores: `2`; logical CPUs: `4`; SMT: `true`"
+        ));
         assert!(markdown.contains("- constrained disk"));
         assert!(markdown.contains("- inspect tail latency"));
         assert!(
@@ -169,7 +184,7 @@ mod tests {
         let engine = EngineKind::UltraKvHybrid;
         let scenario = ScenarioKind::Get;
         let mut report = BenchmarkReport {
-            schema_version: 12,
+            schema_version: 13,
             generated_at_unix_ms: 1,
             config: BenchmarkConfig {
                 engines: vec![engine],
@@ -209,9 +224,12 @@ mod tests {
             machine: MachineProfile {
                 hostname: "test-host".to_string(),
                 cpu_model: "test-cpu".to_string(),
-                cpu_threads: 8,
-                cpu_physical_cores: 4,
-                smt_enabled: true,
+                host_logical_cpus: Some(8),
+                host_physical_cores: Some(4),
+                host_smt_enabled: Some(true),
+                available_logical_cpus: 4,
+                available_physical_cores: Some(2),
+                available_smt_enabled: Some(true),
                 ram_total_bytes: 8 * 1_024 * 1_024 * 1_024,
                 os: "test-os".to_string(),
                 kernel: "test-kernel".to_string(),

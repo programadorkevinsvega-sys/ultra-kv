@@ -1,198 +1,147 @@
-# Agente remoto de metricas de benchmark
+# Metricas remotas de benchmark
 
 ## Objetivo
 
-`benchmark_metrics_agent` recoge las metricas del proceso servidor en su propia
-VM mientras el generador ejecuta la carga desde una tercera VM. El endpoint del
-motor sigue transportando GET/PUT; el endpoint del agente transporta solamente
-control y resultados de observabilidad.
-
-El agente mide el arbol de un unico PID configurado:
+El generador no puede leer `/proc`, RSS, scheduler ni PMU de un backend que
+vive en otra VM. Para UltraKV, HOT y el runtime `all` exponen opcionalmente el
+canal de metricas dentro del propio proceso. El cliente abre sesiones
+autenticadas alrededor de cada ventana medida y recibe:
 
 - CPU total, user y kernel;
-- RSS promedio y maximo, incluido RSS incremental durante preparacion;
-- cambios de contexto voluntarios e involuntarios;
-- migraciones y numero total de hilos del proceso;
-- para UltraKV, workers solicitados, workers Tokio observados, afinidad y
-  topologia de CPU permitida;
-- bytes de I/O del proceso y, si se configura un dispositivo, IOPS y MB/s;
-- ciclos, instrucciones, IPC, ramas y cache mediante `perf` en modo `auto` o
-  `required`.
+- RSS promedio y maximo del arbol del proceso;
+- cambios de contexto, migraciones y total de hilos;
+- workers Tokio, afinidad y topologia disponible de UltraKV;
+- bytes de I/O y, si se configura un dispositivo, IOPS y MB/s;
+- ciclos, instrucciones, IPC, ramas y cache cuando `perf` esta disponible.
 
-Preparacion, prefill, warmup y verificacion permanecen fuera de la ventana
-medida. El inicio remoto ocurre antes de que la confirmacion del agente llegue
-al generador y el cierre cuando el agente recibe `stop`; por eso el RTT de
-control debe ser insignificante frente a la duracion del caso.
+No se crea un agente para UltraKV. El PID objetivo es siempre
+`std::process::id()` del backend y no puede ser elegido por el cliente. El
+binario `benchmark_metrics_agent` permanece solamente para Redis, Valkey,
+Dragonfly y otros procesos externos que no implementan el canal.
 
-## Seguridad
+Preparacion, prefill, warmup y verificacion quedan fuera de la ventana medida.
+El inicio remoto ocurre antes de que la confirmacion llegue al generador y el
+cierre cuando el backend recibe `stop`; mantenga el RTT de control
+insignificante frente a la duracion del caso.
 
-El agente no permite elegir PID, dispositivo ni comandos en cada peticion.
-Estos quedan fijados al arrancar. El runner solo envia el modo PMU y el par de
-alias L2, que vuelven a validarse en el servidor antes de invocar `perf`.
-Tambien valida el ejecutable y el tiempo de inicio de `/proc/<pid>/stat`, por lo
-que un PID reutilizado invalida el agente hasta reiniciarlo.
+## Configuracion UltraKV
 
-Cuando el ejecutable objetivo es exactamente `ultra-kv`, el agente exige
-`ULTRA_KV_RUNTIME_WORKER_THREADS` y `ULTRA_KV_RUNTIME_WORKER_AFFINITY`, resuelve
-ambas contra el `Cpus_allowed_list` real y cuenta los threads
-`ukv-worker-*`. Una diferencia entre configuracion y observacion aborta el
-arranque del agente. No existe un valor alternativo ni una inferencia basada en
-el numero total de threads del proceso.
+En cada nodo UltraKV configure `.env`:
 
-La topologia se identifica como `physical_core_smt` cuando `/proc/cpuinfo`
-permite agrupar CPU por socket/core. Si el guest solo publica vCPU, se informa
-`logical_vcpu` y los nucleos fisicos disponibles quedan como `n/a`.
-
-El control usa un token obligatorio de al menos 32 bytes, comparacion de tiempo
-constante, tramas de hasta 64 KiB, conexiones acotadas, una sola sesion activa
-y expiracion automatica. El token se omite de JSON, checkpoints e informes.
-
-## Aislamiento de CPU
-
-`ULTRA_KV_BENCH_METRICS_AGENT_CPUSET` acepta `auto`, `none` o una unica CPU.
-Use `auto` para evidencia competitiva. El agente:
-
-1. cruza la afinidad permitida con las CPU online publicadas en `/proc/stat`;
-2. cuando existe topologia fisica, descarta cada CPU cuyo nucleo o hilos SMT
-   puedan ser usados por el motor;
-3. cuando el hipervisor no publica topologia, usa cada vCPU online como unidad
-   de aislamiento del scheduler invitado;
-4. mide durante 100 ms la actividad de los candidatos y elige el menos ocupado;
-5. fija su unico hilo a esa CPU;
-6. rechaza solicitudes posteriores si el motor vuelve a invadir el grupo.
-
-El agente no cambia la afinidad del motor. Antes de arrancarlo, reserve un
-nucleo fisico completo cuando la plataforma publique esa informacion. Compare
-CPU activas, afinidad, core e hilos SMT:
-
-```bash
-lscpu -e=CPU,CORE,SOCKET,ONLINE
-grep Cpus_allowed_list /proc/self/status
-grep '^cpu[0-9]' /proc/stat
+```dotenv
+ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED=true
+ULTRA_KV_BENCH_EMBEDDED_METRICS_BIND_ADDR=10.0.0.212:6410
+ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN=<secreto-de-al-menos-32-bytes>
+ULTRA_KV_BENCH_EMBEDDED_METRICS_DISK_DEVICE=
+ULTRA_KV_BENCH_EMBEDDED_METRICS_MAX_CONNECTIONS=16
+ULTRA_KV_BENCH_EMBEDDED_METRICS_SESSION_TIMEOUT_SECS=120
+ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=false
 ```
 
-En una VM de ocho CPU donde `CPU 7` no comparte `CORE` con ninguna CPU usada
-por el motor, el patron seria:
+Compile e inicie un solo proceso:
 
 ```bash
-taskset -c 0-6 ./target/release/ultra-kv
+cargo build --release --locked --bin ultra-kv
+./target/release/ultra-kv
 ```
 
-Si `CPU 7` comparte core fisico con, por ejemplo, `CPU 3`, excluya ambos del
-motor y use las restantes. Ejecute el agente desde una shell sin ese `taskset`,
-para que conserve acceso a la CPU reservada.
+El arranque falla si el endpoint esta habilitado y su direccion, token,
+limites, identidad del proceso o topologia del runtime son invalidos. No hay
+alias para las antiguas variables UltraKV `*_METRICS_AGENT_*` ni seleccion
+alternativa silenciosa.
 
-En una VM que no expone `CORE`/SMT, reserve una vCPU completa. Esto evita que el
-motor y el agente compartan una CPU logica dentro del guest, pero no demuestra
-aislamiento respecto al nucleo fisico ni a otros tenants del host. En una VM
-sin una vCPU adicional, aumente el numero de vCPU o use `none` solo para
-diagnostico, dejando constancia de que agente y motor comparten CPU.
+Con `ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED=false`, UltraKV no abre el puerto,
+no crea tarea de control, reaper, muestreador ni estado de sesion. El cambio se
+aplica al siguiente arranque del backend.
 
-No hay TLS. Use exclusivamente direcciones privadas de la VPC y un security
-group que permita el puerto del agente solo desde la VM cliente. Para generar
-el secreto:
+El endpoint usa los workers Tokio existentes. No reserva una vCPU ni cambia la
+afinidad del motor. Cuando esta habilitado, su costo de control y muestreo forma
+parte del proceso medido; por eso debe mantenerse el mismo valor en todos los
+runs comparados.
+
+## Configuracion cliente
+
+El cliente necesita el endpoint y el mismo secreto, pero no inicia listener:
+
+```dotenv
+ULTRA_KV_BENCH_ULTRAKV_RAM_ENDPOINT=10.0.0.212:6380
+ULTRA_KV_BENCH_ULTRAKV_RAM_METRICS_ENDPOINT=10.0.0.212:6410
+ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN=<mismo-secreto>
+ULTRA_KV_BENCH_METRICS_AGENT_REQUEST_TIMEOUT_MS=10000
+ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED=false
+ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=false
+```
+
+Tambien puede pasar los endpoints de forma explicita:
 
 ```bash
-openssl rand -hex 32
+ULTRA_KV_BENCH_PERF_MODE=off \
+./target/release/ultra-kv benchmark \
+  --engines ultrakv_ram \
+  --scenarios get \
+  --dataset 1000000 \
+  --value-size 256B \
+  --concurrency 1,2,4,8,16,32,64,120 \
+  --pipeline-depth 120 \
+  --warmup-secs 5 \
+  --duration-secs 10 \
+  --repeats 3 \
+  --reuse-prepared-dataset true \
+  --ultrakv-ram-endpoint 10.0.0.212:6380 \
+  --ultrakv-ram-metrics-endpoint 10.0.0.212:6410 \
+  --output reports/aws_ultrakv_get_p120
 ```
 
-Guarde el resultado solamente en `.env` de las tres VM.
+No use `--engine-cpuset` para intentar modificar una VM remota. Si se define,
+el benchmark solo valida el conjunto observado reportado por el backend.
 
-## VM de UltraKV
+## Motores externos
 
-Configure el token, bind privado y limites en `.env`. Con el lanzador combinado
-no necesita calcular el cpuset ni actualizar `TARGET_PID`: esas dos propiedades
-se resuelven en cada arranque.
-
-Inspeccione primero la decision sin iniciar procesos:
-
-```bash
-./scripts/run_ultrakv_with_metrics_agent.sh --dry-run
-```
-
-Luego inicie HOT y el agente con un solo comando:
-
-```bash
-./scripts/run_ultrakv_with_metrics_agent.sh
-```
-
-El script filtra primero CPU offline, selecciona el core fisico/SMT menos
-ocupado cuando la topologia esta visible y, si el hipervisor la oculta, reserva
-la vCPU online menos ocupada. Luego restringe UltraKV al resto, inyecta su PID
-al agente, muestra ambos PID y mantiene los dos procesos unidos. `Ctrl+C`
-detiene ambos. Si cualquiera termina inesperadamente, el otro tambien se
-detiene para evitar una campaña sin medicion.
-
-La configuracion relevante es:
+Redis y otros motores que no implementan el canal siguen usando
+`benchmark_metrics_agent`. Ese sidecar conserva el contrato anterior de PID
+fijo, ejecutable esperado y CPU reservada:
 
 ```dotenv
 ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=true
-ULTRA_KV_BENCH_METRICS_AGENT_BIND_ADDR=10.0.0.212:6410
-ULTRA_KV_BENCH_METRICS_AGENT_TOKEN=<secreto>
-ULTRA_KV_BENCH_METRICS_AGENT_TARGET_PID=<pid-ultrakv>
-ULTRA_KV_BENCH_METRICS_AGENT_EXPECTED_EXECUTABLE=ultra-kv
+ULTRA_KV_BENCH_METRICS_AGENT_BIND_ADDR=10.0.0.213:6411
+ULTRA_KV_BENCH_METRICS_AGENT_TOKEN=<secreto-externo>
+ULTRA_KV_BENCH_METRICS_AGENT_TARGET_PID=<pid-host-de-redis>
+ULTRA_KV_BENCH_METRICS_AGENT_EXPECTED_EXECUTABLE=redis-server
 ULTRA_KV_BENCH_METRICS_AGENT_DISK_DEVICE=
 ULTRA_KV_BENCH_METRICS_AGENT_CPUSET=auto
 ULTRA_KV_BENCH_METRICS_AGENT_MAX_CONNECTIONS=16
 ULTRA_KV_BENCH_METRICS_AGENT_SESSION_TIMEOUT_SECS=120
 ```
 
-El backend y el agente deben cargar el mismo archivo de entorno. El arranque
-combinado ya cumple este contrato. Al iniciar correctamente, ambos imprimen la
-topologia efectiva. El reporte schema 12 la presenta por separado de `Engine
-total process threads`, que incluye main, auxiliares y blocking threads.
-
-El valor estático de `TARGET_PID` se ignora únicamente dentro del lanzador. Para
-arranque manual, siga usando el flujo explícito:
-
-```bash
-taskset -c <cpus-del-motor> ./target/release/ultra-kv
-# Actualice TARGET_PID con el PID anterior desde otra terminal.
-./target/release/benchmark_metrics_agent
-```
-
-## VM de Redis
-
-Obtenga el PID del host, no el PID interno del contenedor:
+Obtenga el PID host de Redis con:
 
 ```bash
 REDIS_CONTAINER="$(docker compose -f docker-compose.benchmark.yml ps -q redis)"
 docker inspect -f '{{.State.Pid}}' "$REDIS_CONTAINER"
 ```
 
-Use ese valor como `TARGET_PID`, cambie el bind a la IP privada de la VM Redis
-y configure `EXPECTED_EXECUTABLE=redis-server`. Para AOF, defina ademas el
-dispositivo real observado en `/proc/diskstats`, por ejemplo `nvme0n1`.
+En el cliente, Redis usa `ULTRA_KV_BENCH_METRICS_AGENT_TOKEN` y
+`--redis-metrics-agent-endpoint`. Esta credencial es independiente de
+`ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN`.
 
-Reserve tambien el core del agente para Redis. Puede fijar el contenedor antes
-de obtener su PID; el ejemplo debe ajustarse a la topologia real de la VM:
+## Seguridad
+
+Ambos canales usan token obligatorio de al menos 32 bytes, comparacion de
+tiempo constante, tramas acotadas, conexiones limitadas, una sola sesion
+activa y expiracion automatica. Los tokens se omiten de JSON, checkpoints e
+informes.
+
+No hay TLS. Use direcciones privadas, permita el puerto de metricas solamente
+desde la VM cliente y no publique el endpoint a Internet. Genere secretos
+independientes con:
 
 ```bash
-docker update --cpuset-cpus "<cpus-del-motor>" "$REDIS_CONTAINER"
+openssl rand -hex 32
 ```
 
-Para ejecuciones reproducibles, declare el mismo cpuset en el servicio de
-Compose utilizado por la VM en vez de depender de un ajuste manual posterior.
+## PMU
 
-Si el contenedor se recrea, su PID cambia: actualice `.env` y reinicie el
-agente. La comprobacion de identidad evita medir accidentalmente otro proceso.
-
-## VM cliente
-
-Mantenga el listener local desactivado y configure el secreto compartido:
-
-```dotenv
-ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=false
-ULTRA_KV_BENCH_METRICS_AGENT_TOKEN=<secreto>
-ULTRA_KV_BENCH_METRICS_AGENT_REQUEST_TIMEOUT_MS=10000
-```
-
-Ejecute la campaña con ambos pares de endpoints. En este modo no use
-`--redis-pid` ni `--engine-cpuset`: la afinidad se aplica en la VM servidor. Si
-define `--engine-cpuset`, el runner solamente valida que el agente reporte el
-mismo conjunto; no puede modificarlo remotamente.
-
-Para exigir PMU completa en ambos servidores y en el generador:
+Para evidencia con contadores:
 
 ```dotenv
 ULTRA_KV_BENCH_PERF_MODE=required
@@ -200,19 +149,7 @@ ULTRA_KV_BENCH_PERF_L2_REFERENCES_EVENT=l2_rqsts.references
 ULTRA_KV_BENCH_PERF_L2_MISSES_EVENT=l2_rqsts.miss
 ```
 
-Cada VM debe tener `perf`, eventos compatibles y permisos de
-`perf_event_paranoid`. `required` aborta la campaña si cualquier contador
-solicitado no queda completo; `auto` registra la razon y `off` no inicia
-`perf`.
-
-## Desactivacion
-
-Cambie en la VM servidor:
-
-```dotenv
-ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=false
-```
-
-Al ejecutar el binario, este confirma que esta desactivado y termina sin abrir
-puertos ni crear muestreadores. Un agente que ya esta corriendo debe detenerse
-con `Ctrl+C`; los cambios de `.env` se aplican al siguiente inicio.
+Cada host medido debe exponer eventos compatibles y permisos de `perf`.
+`required` aborta si falta cualquier contador; `auto` registra la razon y
+`off` no inicia `perf`. En plataformas AWS que no exponen PMU, use `off` para
+throughput/latencia/CPU y no presente ciclos o instrucciones como disponibles.

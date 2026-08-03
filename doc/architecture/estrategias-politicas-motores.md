@@ -64,10 +64,11 @@ El generador usa su propia variable
 confunden. Shared-Nothing conserva su topología owner-thread y no utiliza este
 pool Tokio multithread.
 
-Los reportes schema 12 separan RSS vacío post-reset, RSS cargado post-prefill,
+Los reportes schema 13 separan RSS vacío post-reset, RSS cargado post-prefill,
 bytes incrementales por clave, operaciones por núcleo del motor y operaciones
 por núcleo total del benchmark, registran la profundidad de pipeline y separan
-workers Tokio observados del total de threads del proceso. Una
+topologia del host, CPU disponibles para el generador y workers Tokio observados
+del total de threads del proceso. Una
 optimización de memoria no se acepta si rompe contratos o degrada los
 presupuestos aprobados de throughput y p99.
 

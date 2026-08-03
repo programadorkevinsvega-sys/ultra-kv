@@ -287,11 +287,11 @@ impl RemoteMetricsClient {
         let endpoint = endpoint.into();
         endpoint
             .parse::<std::net::SocketAddr>()
-            .with_context(|| format!("invalid metrics-agent endpoint `{endpoint}`"))?;
+            .with_context(|| format!("invalid remote metrics endpoint `{endpoint}`"))?;
         let token = token.into();
         validate_token(token.as_str())?;
         if timeout_ms == 0 {
-            bail!("metrics-agent request timeout must be greater than zero");
+            bail!("remote metrics request timeout must be greater than zero");
         }
         Ok(Self {
             endpoint: endpoint.into(),
@@ -374,16 +374,23 @@ impl RemoteMetricsClient {
         timeout(self.request_timeout, async {
             let mut stream = TcpStream::connect(self.endpoint.as_ref())
                 .await
-                .with_context(|| format!("connect metrics agent {}", self.endpoint))?;
+                .with_context(|| format!("connect remote metrics endpoint {}", self.endpoint))?;
             write_frame(&mut stream, &request).await?;
             let response = read_frame::<AgentResponse>(&mut stream).await?;
             match response {
-                AgentResponse::Error(message) => bail!("metrics agent rejected request: {message}"),
+                AgentResponse::Error(message) => {
+                    bail!("remote metrics endpoint rejected request: {message}")
+                }
                 response => Ok(response),
             }
         })
         .await
-        .with_context(|| format!("metrics agent {} request timed out", self.endpoint))?
+        .with_context(|| {
+            format!(
+                "remote metrics endpoint {} request timed out",
+                self.endpoint
+            )
+        })?
     }
 }
 
@@ -633,16 +640,16 @@ pub async fn run_metrics_agent(
     let state = Arc::new(AgentState::new(&config, affinity.as_ref())?);
     let listener = TcpListener::bind(config.bind_addr.as_str())
         .await
-        .with_context(|| format!("bind metrics agent {}", config.bind_addr))?;
+        .with_context(|| format!("bind metrics endpoint {}", config.bind_addr))?;
     let permits = Arc::new(Semaphore::new(config.max_connections));
     let mut reaper = tokio::time::interval(REAPER_INTERVAL);
     reaper.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut handlers = JoinSet::new();
     println!(
-        "benchmark metrics agent listening on {} target_pid={} executable={} target_cpuset={} agent_cpuset={}{}",
+        "benchmark metrics endpoint listening on {} target_pid={} executable={} target_cpuset={} endpoint_cpuset={}{}",
         listener
             .local_addr()
-            .context("resolve metrics-agent address")?,
+            .context("resolve metrics endpoint address")?,
         state.target.pid,
         state.target.executable,
         cpu_affinity(state.target.pid)?,
@@ -673,7 +680,7 @@ pub async fn run_metrics_agent(
             _ = reaper.tick() => state.expire_session().await,
             completed = handlers.join_next(), if !handlers.is_empty() => {
                 if let Some(Err(error)) = completed {
-                    eprintln!("warning: metrics-agent connection task failed: {error}");
+                    eprintln!("warning: metrics endpoint connection task failed: {error}");
                 }
             }
             accepted = listener.accept() => {
@@ -999,7 +1006,7 @@ where
 
 fn validate_token(token: &str) -> Result<()> {
     if token.len() < MIN_TOKEN_BYTES {
-        bail!("metrics-agent token must contain at least {MIN_TOKEN_BYTES} bytes");
+        bail!("remote metrics token must contain at least {MIN_TOKEN_BYTES} bytes");
     }
     Ok(())
 }
@@ -1152,7 +1159,7 @@ fn new_session_id() -> String {
 }
 
 fn unexpected_response<T>(operation: &str, response: AgentResponse) -> Result<T> {
-    bail!("unexpected metrics-agent response for {operation}: {response:?}")
+    bail!("unexpected remote metrics response for {operation}: {response:?}")
 }
 
 #[cfg(test)]

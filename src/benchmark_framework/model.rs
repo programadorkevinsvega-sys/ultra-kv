@@ -283,7 +283,9 @@ pub struct BenchmarkMetricsAgents {
     #[serde(default = "default_metrics_agent_request_timeout_ms")]
     pub request_timeout_ms: u64,
     #[serde(skip)]
-    pub token: Option<String>,
+    pub ultrakv_token: Option<String>,
+    #[serde(skip)]
+    pub external_agent_token: Option<String>,
 }
 
 impl Default for BenchmarkMetricsAgents {
@@ -295,7 +297,8 @@ impl Default for BenchmarkMetricsAgents {
             valkey_endpoint: None,
             dragonfly_endpoint: None,
             request_timeout_ms: default_metrics_agent_request_timeout_ms(),
-            token: None,
+            ultrakv_token: None,
+            external_agent_token: None,
         }
     }
 }
@@ -355,11 +358,17 @@ pub struct BenchmarkMethodology {
 pub struct MachineProfile {
     pub hostname: String,
     pub cpu_model: String,
-    pub cpu_threads: usize,
     #[serde(default)]
-    pub cpu_physical_cores: usize,
+    pub host_logical_cpus: Option<usize>,
     #[serde(default)]
-    pub smt_enabled: bool,
+    pub host_physical_cores: Option<usize>,
+    #[serde(default)]
+    pub host_smt_enabled: Option<bool>,
+    pub available_logical_cpus: usize,
+    #[serde(default)]
+    pub available_physical_cores: Option<usize>,
+    #[serde(default)]
+    pub available_smt_enabled: Option<bool>,
     pub ram_total_bytes: u64,
     pub os: String,
     pub kernel: String,
@@ -759,12 +768,14 @@ mod tests {
     fn metrics_agent_token_is_never_serialized_into_reports() {
         let agents = BenchmarkMetricsAgents {
             ultrakv_ram_endpoint: Some("10.0.0.1:6410".to_string()),
-            token: Some("secret-that-must-never-reach-a-report".to_string()),
+            ultrakv_token: Some("embedded-secret-that-must-never-reach-a-report".to_string()),
+            external_agent_token: Some("agent-secret-that-must-never-reach-a-report".to_string()),
             ..BenchmarkMetricsAgents::default()
         };
         let encoded = serde_json::to_string(&agents).expect("serialize agent configuration");
         assert!(encoded.contains("10.0.0.1:6410"));
-        assert!(!encoded.contains("secret-that-must-never-reach-a-report"));
+        assert!(!encoded.contains("embedded-secret-that-must-never-reach-a-report"));
+        assert!(!encoded.contains("agent-secret-that-must-never-reach-a-report"));
         assert!(!encoded.contains("token"));
     }
 }

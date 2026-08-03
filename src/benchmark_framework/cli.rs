@@ -34,7 +34,10 @@ use crate::benchmark_framework::reports::{csv, html, json, markdown};
 use crate::benchmark_framework::scenarios::{
     OperationKind, ScenarioProfile, choose_operation, select_read_index, select_write_index,
 };
-use crate::shared::cpu::{available_parallelism_or_one, parse_physical_core_count};
+use crate::shared::cpu::{
+    allowed_logical_cpu_ids, parse_logical_cpu_count, parse_physical_core_count,
+    parse_physical_cpu_ids,
+};
 
 #[derive(Debug)]
 struct WorkerResult {
@@ -218,11 +221,6 @@ async fn run_with_faults(args: &[String], faults: &impl BenchmarkFaults) -> Resu
 
     println!("benchmark working data: {}", data_run_root.display());
 
-    let machine_result = detect_machine_profile();
-    let machine = faults.resolve(BenchmarkStage::MachineProfile, machine_result)?;
-    let total_cases = benchmark_case_count(&config)?;
-    let mut runs = Vec::<RunResult>::new();
-    let campaign_started = Instant::now();
     let _generator_affinity_guard = config
         .generator_cpuset
         .as_deref()
@@ -231,6 +229,11 @@ async fn run_with_faults(args: &[String], faults: &impl BenchmarkFaults) -> Resu
                 .context("apply load-generator CPU affinity")
         })
         .transpose()?;
+    let machine_result = detect_machine_profile();
+    let machine = faults.resolve(BenchmarkStage::MachineProfile, machine_result)?;
+    let total_cases = benchmark_case_count(&config)?;
+    let mut runs = Vec::<RunResult>::new();
+    let campaign_started = Instant::now();
     if reusable_preparation_active(&config) {
         run_reused_campaign(
             &config,
@@ -278,7 +281,7 @@ async fn run_with_faults(args: &[String], faults: &impl BenchmarkFaults) -> Resu
     let html_path = output_root.join("report.html");
 
     let mut report = BenchmarkReport {
-        schema_version: 12,
+        schema_version: 13,
         generated_at_unix_ms,
         config,
         machine,
@@ -1127,7 +1130,7 @@ fn benchmark_methodology(
                 | EngineKind::Valkey
         )
     });
-    let remote_agents_enabled = [
+    let remote_metrics_enabled = [
         config.metrics_agents.ultrakv_ram_endpoint.as_ref(),
         config.metrics_agents.redis_memory_endpoint.as_ref(),
         config.metrics_agents.redis_aof_endpoint.as_ref(),
@@ -1147,36 +1150,38 @@ fn benchmark_methodology(
         .concurrency_levels
         .iter()
         .copied()
-        .filter(|level| *level > machine.cpu_threads)
+        .filter(|level| *level > machine.available_logical_cpus)
         .map(|level| level.to_string())
         .collect::<Vec<String>>();
-    let oversubscription_scope = match (oversubscribed_levels.is_empty(), remote_agents_enabled) {
+    let oversubscription_scope = match (oversubscribed_levels.is_empty(), remote_metrics_enabled) {
         (true, true) => format!(
-            "all configured client concurrency levels are <= {} logical CPUs on the load-generator \
-             host; engines measured through remote agents run on separate hosts and do not share \
-             this client CPU budget; any local engines in the same campaign still share it",
-            machine.cpu_threads
+            "all configured client concurrency levels are <= {} logical CPUs available to the \
+             load generator; engines measured through remote metrics endpoints run on separate hosts and do \
+             not share this client CPU budget; any local engines in the same campaign still share \
+             it",
+            machine.available_logical_cpus
         ),
         (false, true) => format!(
-            "client levels [{}] exceed {} logical CPUs on the load-generator host and measure \
+            "client levels [{}] exceed {} logical CPUs available to the load generator and measure \
              client-side scheduler, queue, and context-switch behavior under oversubscription; \
-             engines measured through remote agents run on separate hosts and do not share this \
+             engines measured through remote metrics endpoints run on separate hosts and do not share this \
              client CPU budget; any local engines still share it",
             oversubscribed_levels.join(","),
-            machine.cpu_threads
+            machine.available_logical_cpus
         ),
         (true, false) => format!(
-            "all configured client concurrency levels are <= {} logical CPUs; local load \
-             generator and engine processes still share this host CPU budget",
-            machine.cpu_threads
+            "all configured client concurrency levels are <= {} logical CPUs available to the \
+             load generator; local load-generator and engine processes still share host CPU \
+             resources",
+            machine.available_logical_cpus
         ),
         (false, false) => format!(
-            "client levels [{}] exceed {} logical CPUs and measure scheduler, queue, and \
-             context-switch behavior under oversubscription; local load generator and engine \
-             processes share the host and these levels do not represent equal physical \
-             parallelism",
+            "client levels [{}] exceed {} logical CPUs available to the load generator and measure \
+             scheduler, queue, and context-switch behavior under oversubscription; local \
+             load-generator and engine processes share host CPU resources and these levels do not \
+             represent equal physical parallelism",
             oversubscribed_levels.join(","),
-            machine.cpu_threads
+            machine.available_logical_cpus
         ),
     };
     let raw_values_fit_host_ram = (max_raw_value_bytes as u128) < machine.ram_total_bytes as u128;
@@ -1214,9 +1219,9 @@ fn benchmark_methodology(
              capabilities of the DashMap/KvUseCase runtime",
         ));
     }
-    if remote_agents_enabled {
+    if remote_metrics_enabled {
         generalization_limits.push(String::from(
-            "remote engine measurement starts on the agent before its acknowledgement reaches the load generator and stops when the agent receives the stop command; keep control RTT negligible relative to case duration",
+            "remote engine measurement starts on its authenticated metrics endpoint before acknowledgement reaches the load generator and stops when that endpoint receives the stop command; keep control RTT negligible relative to case duration",
         ));
     }
     let preparation_lifecycle = if prepared_reuse {
@@ -1313,21 +1318,21 @@ fn benchmark_methodology(
                  case_sequence preserves the exact execution order",
             ),
         },
-        process_measurement: if remote_agents_enabled {
+        process_measurement: if remote_metrics_enabled {
             String::from(
-                "remote engine CPU/RAM/scheduler and optional PMU counters are sampled by the authenticated metrics agent on the engine VM and cover its fixed process tree; load-generator counters cover only the benchmark parent process on the client VM",
+                "remote engine CPU/RAM/scheduler and optional PMU counters are sampled by an authenticated endpoint on the engine VM and cover its fixed process tree; UltraKV serves this endpoint inside the backend while external engines use an agent; load-generator counters cover only the benchmark parent process on the client VM",
             )
         } else {
             String::from(
                 "engine CPU/RAM/scheduler counters cover its process tree; load-generator counters cover only the benchmark parent process, excluding locally spawned engine children",
             )
         },
-        cpu_affinity: if remote_agents_enabled {
+        cpu_affinity: if remote_metrics_enabled {
             format!(
                 "generator cpuset requested={}; engine cpuset requested={}; observed per-run \
                  Cpus_allowed_list is recorded for both processes and is authoritative; generator \
                  runtime workers={}; generator worker affinity={}; generator global queue \
-                 interval={}; generator event interval={}; the authenticated metrics agent reports \
+                 interval={}; generator event interval={}; the authenticated metrics endpoint reports \
                  UltraKV workers requested, workers observed, worker affinity, worker CPU set, \
                  allowed CPU set, and available physical/logical CPUs; remote scheduler intervals \
                  and TCP busy poll remain deployment configuration",
@@ -1447,7 +1452,7 @@ fn external_endpoint_for(config: &BenchmarkConfig, engine: EngineKind) -> Option
     }
 }
 
-fn metrics_agent_for(
+fn remote_metrics_for(
     config: &BenchmarkConfig,
     engine: EngineKind,
 ) -> Result<Option<RemoteMetricsClient>> {
@@ -1461,11 +1466,18 @@ fn metrics_agent_for(
     };
     endpoint
         .map(|endpoint| {
-            let token = config
-                .metrics_agents
-                .token
-                .as_deref()
-                .context("metrics-agent token is unavailable")?;
+            let token = match engine {
+                EngineKind::UltraKvRam => config
+                    .metrics_agents
+                    .ultrakv_token
+                    .as_deref()
+                    .context("embedded UltraKV metrics token is unavailable")?,
+                _ => config
+                    .metrics_agents
+                    .external_agent_token
+                    .as_deref()
+                    .context("metrics-agent token is unavailable")?,
+            };
             RemoteMetricsClient::new(endpoint, token, config.metrics_agents.request_timeout_ms)
         })
         .transpose()
@@ -1478,7 +1490,7 @@ fn external_engine_options(
     Ok(ExternalEngineOptions {
         endpoint: external_endpoint_for(config, engine),
         monitored_pid: external_pid_for(config, engine),
-        remote_metrics: metrics_agent_for(config, engine)?,
+        remote_metrics: remote_metrics_for(config, engine)?,
         data_dir: external_data_dir_for(config, engine),
     })
 }
@@ -3542,13 +3554,18 @@ fn generate_graphs(
 }
 
 fn detect_machine_profile() -> Result<MachineProfile> {
+    let allowed_cpu_ids = allowed_logical_cpu_ids().context("detect available CPU affinity")?;
+    let available_parallelism = std::thread::available_parallelism()
+        .context("detect available CPU parallelism")?
+        .get();
     Ok(machine_profile_from_sources(
         &read_text_or("/etc/hostname", "unknown-host"),
         &read_text_or("/proc/cpuinfo", ""),
         &read_text_or("/proc/meminfo", ""),
         &read_text_or("/etc/os-release", ""),
         command_stdout_or("uname", &["-r"], "unknown-kernel"),
-        available_parallelism_or_one(std::thread::available_parallelism()),
+        &allowed_cpu_ids,
+        available_parallelism,
     ))
 }
 
@@ -3558,15 +3575,27 @@ fn machine_profile_from_sources(
     memory_info: &str,
     os_release: &str,
     kernel: String,
-    cpu_threads: usize,
+    allowed_cpu_ids: &[usize],
+    available_parallelism: usize,
 ) -> MachineProfile {
     let cpu_model = match parse_cpu_model(cpu_info) {
         Some(value) => value,
         None => String::from("unknown-cpu"),
     };
-    let cpu_physical_cores = parse_physical_core_count(cpu_info)
-        .unwrap_or(cpu_threads)
-        .clamp(1, cpu_threads.max(1));
+    let host_logical_cpus = parse_logical_cpu_count(cpu_info);
+    let host_physical_cores = parse_physical_core_count(cpu_info);
+    let host_smt_enabled = host_logical_cpus
+        .zip(host_physical_cores)
+        .map(|(logical, physical)| physical < logical);
+    let available_logical_cpus = available_parallelism.min(allowed_cpu_ids.len());
+    let available_physical_cores = if available_logical_cpus == allowed_cpu_ids.len() {
+        let physical_cpu_ids = parse_physical_cpu_ids(cpu_info, allowed_cpu_ids);
+        (!physical_cpu_ids.is_empty()).then_some(physical_cpu_ids.len())
+    } else {
+        None
+    };
+    let available_smt_enabled =
+        available_physical_cores.map(|physical| physical < available_logical_cpus);
     let ram_total_bytes = parse_ram_total_bytes(memory_info).unwrap_or(0);
     let os = match parse_os_name(os_release) {
         Some(value) => value,
@@ -3576,9 +3605,12 @@ fn machine_profile_from_sources(
     MachineProfile {
         hostname: hostname.trim().to_string(),
         cpu_model,
-        cpu_threads,
-        cpu_physical_cores,
-        smt_enabled: cpu_physical_cores < cpu_threads,
+        host_logical_cpus,
+        host_physical_cores,
+        host_smt_enabled,
+        available_logical_cpus,
+        available_physical_cores,
+        available_smt_enabled,
         ram_total_bytes,
         os,
         kernel,
@@ -3664,25 +3696,27 @@ mod tests {
     use tempfile::tempdir;
     use tokio::sync::Mutex;
 
+    use crate::shared::cpu::available_parallelism_or_one;
+
     use super::{
         BenchmarkFaults, BenchmarkStage, CaseProgress, IndexedConnection, NoBenchmarkFaults,
-        PipelineWorkerInput, WorkerResult, available_parallelism_or_one, benchmark_case_context,
-        benchmark_methodology, build_analysis, build_keys, build_memory_footprint,
-        build_prepared_dataset, build_storage_metrics, build_summary, build_values,
-        checked_case_count, collect_worker_results, command_stdout_or, cpu_sets_match,
-        create_benchmark_directory, detect_machine_profile, effective_parallelism,
-        ensure_distinct_roots, environment_value_from, estimate_remaining,
-        execute_workers_with_faults, external_data_dir_for, external_endpoint_for,
-        external_pid_for, finish_optional_sampling, generate_graphs, latency_stats,
-        machine_profile_from_sources, now_unix_ms, ordered_engines, parse_cpu_model, parse_os_name,
-        parse_physical_core_count, parse_ram_total_bytes, prefill_dataset_with_faults,
-        ratio_or_zero, read_text_or, remove_benchmark_directory, report_engine_stop,
-        reusable_preparation_active, run, run_parallel_delete_and_verify_missing,
-        run_parallel_prefill_set, run_parallel_verification, run_pipelined_worker,
-        run_single_case_with_faults, run_with_faults, run_worker, run_worker_with_faults,
-        sample_diskstats, scenario_supports_prepared_reuse, start_optional_sampling,
-        subtract_counters, unix_time_ms, validate_get_result, validate_prefill_inputs,
-        verify_measured_writes, write_benchmark_checkpoint, write_case_progress,
+        PipelineWorkerInput, WorkerResult, benchmark_case_context, benchmark_methodology,
+        build_analysis, build_keys, build_memory_footprint, build_prepared_dataset,
+        build_storage_metrics, build_summary, build_values, checked_case_count,
+        collect_worker_results, command_stdout_or, cpu_sets_match, create_benchmark_directory,
+        detect_machine_profile, effective_parallelism, ensure_distinct_roots,
+        environment_value_from, estimate_remaining, execute_workers_with_faults,
+        external_data_dir_for, external_endpoint_for, external_pid_for, finish_optional_sampling,
+        generate_graphs, latency_stats, machine_profile_from_sources, now_unix_ms, ordered_engines,
+        parse_cpu_model, parse_os_name, parse_physical_core_count, parse_ram_total_bytes,
+        prefill_dataset_with_faults, ratio_or_zero, read_text_or, remove_benchmark_directory,
+        report_engine_stop, reusable_preparation_active, run,
+        run_parallel_delete_and_verify_missing, run_parallel_prefill_set,
+        run_parallel_verification, run_pipelined_worker, run_single_case_with_faults,
+        run_with_faults, run_worker, run_worker_with_faults, sample_diskstats,
+        scenario_supports_prepared_reuse, start_optional_sampling, subtract_counters, unix_time_ms,
+        validate_get_result, validate_prefill_inputs, verify_measured_writes,
+        write_benchmark_checkpoint, write_case_progress,
     };
     use crate::benchmark_framework::engines::{
         EngineBatchOperation, EngineBatchResponse, EngineConnection, start_engine,
@@ -3925,9 +3959,12 @@ mod tests {
         let machine = MachineProfile {
             hostname: String::from("test"),
             cpu_model: String::from("test"),
-            cpu_threads: 8,
-            cpu_physical_cores: 4,
-            smt_enabled: true,
+            host_logical_cpus: Some(8),
+            host_physical_cores: Some(4),
+            host_smt_enabled: Some(true),
+            available_logical_cpus: 8,
+            available_physical_cores: Some(4),
+            available_smt_enabled: Some(true),
             ram_total_bytes: 8 * 1024 * 1024 * 1024,
             os: String::from("test"),
             kernel: String::from("test"),
@@ -4166,9 +4203,12 @@ mod tests {
         let machine = MachineProfile {
             hostname: String::from("test"),
             cpu_model: String::from("test"),
-            cpu_threads: 8,
-            cpu_physical_cores: 4,
-            smt_enabled: true,
+            host_logical_cpus: Some(8),
+            host_physical_cores: Some(4),
+            host_smt_enabled: Some(true),
+            available_logical_cpus: 8,
+            available_physical_cores: Some(4),
+            available_smt_enabled: Some(true),
             ram_total_bytes: 16 * 1024 * 1024,
             os: String::from("test"),
             kernel: String::from("test"),
@@ -4181,6 +4221,11 @@ mod tests {
         assert_eq!(methodology.max_in_flight_per_connection, 1);
         assert!(methodology.concurrency_semantics.contains("N Tokio tasks"));
         assert!(methodology.oversubscription_scope.contains("[16]"));
+        assert!(
+            methodology
+                .oversubscription_scope
+                .contains("available to the load generator")
+        );
         assert!(
             methodology
                 .correctness_validation
@@ -4275,7 +4320,7 @@ mod tests {
         assert!(
             remote_methodology
                 .oversubscription_scope
-                .contains("remote agents run on separate hosts")
+                .contains("remote metrics endpoints run on separate hosts")
         );
         assert!(
             remote_methodology
@@ -4295,7 +4340,7 @@ mod tests {
         assert!(
             remote_methodology
                 .cpu_affinity
-                .contains("metrics agent reports UltraKV workers requested")
+                .contains("metrics endpoint reports UltraKV workers requested")
         );
         assert!(remote_methodology.cpu_affinity.contains("workers observed"));
         assert!(
@@ -4326,7 +4371,7 @@ mod tests {
         out_of_core.datasets = vec![usize::MAX];
         out_of_core.value_sizes = vec![usize::MAX];
         let constrained_machine = MachineProfile {
-            cpu_threads: 32,
+            available_logical_cpus: 32,
             ram_total_bytes: 1,
             ..machine
         };
@@ -4634,15 +4679,57 @@ core id : 0
         assert_eq!(unix_time_ms(UNIX_EPOCH - Duration::from_millis(1)), 0);
         assert!(unix_time_ms(SystemTime::now()) > 0);
 
-        let missing = machine_profile_from_sources(" host \n", "", "", "", "kernel".to_string(), 1);
+        let missing =
+            machine_profile_from_sources(" host \n", "", "", "", "kernel".to_string(), &[0], 1);
         assert_eq!(missing.hostname, "host");
         assert_eq!(missing.cpu_model, "unknown-cpu");
         assert_eq!(missing.ram_total_bytes, 0);
         assert_eq!(missing.os, "unknown-os");
         assert_eq!(missing.kernel, "kernel");
-        assert_eq!(missing.cpu_threads, 1);
-        assert_eq!(missing.cpu_physical_cores, 1);
-        assert!(!missing.smt_enabled);
+        assert_eq!(missing.host_logical_cpus, None);
+        assert_eq!(missing.host_physical_cores, None);
+        assert_eq!(missing.host_smt_enabled, None);
+        assert_eq!(missing.available_logical_cpus, 1);
+        assert_eq!(missing.available_physical_cores, None);
+        assert_eq!(missing.available_smt_enabled, None);
+
+        let cpu_info = (0..8)
+            .map(|processor| {
+                format!(
+                    "processor : {processor}\nphysical id : 0\ncore id : {}\nmodel name : Test CPU\n",
+                    processor % 4
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let isolated = machine_profile_from_sources(
+            "host",
+            &cpu_info,
+            "MemTotal: 2048 kB\n",
+            "PRETTY_NAME=\"Test OS\"\n",
+            "kernel".to_string(),
+            &[2, 3, 6, 7],
+            4,
+        );
+        assert_eq!(isolated.host_physical_cores, Some(4));
+        assert_eq!(isolated.host_logical_cpus, Some(8));
+        assert_eq!(isolated.host_smt_enabled, Some(true));
+        assert_eq!(isolated.available_physical_cores, Some(2));
+        assert_eq!(isolated.available_logical_cpus, 4);
+        assert_eq!(isolated.available_smt_enabled, Some(true));
+
+        let quota_limited = machine_profile_from_sources(
+            "host",
+            &cpu_info,
+            "",
+            "",
+            "kernel".to_string(),
+            &[0, 1, 2, 3, 4, 5, 6, 7],
+            4,
+        );
+        assert_eq!(quota_limited.available_logical_cpus, 4);
+        assert_eq!(quota_limited.available_physical_cores, None);
+        assert_eq!(quota_limited.available_smt_enabled, None);
     }
 
     #[test]
@@ -5369,7 +5456,7 @@ core id : 0
         assert!(!report_dir.join("checkpoint.json").exists());
         let report: serde_json::Value =
             serde_json::from_slice(std::fs::read(report_dir.join("report.json"))?.as_slice())?;
-        assert_eq!(report["schema_version"], 12);
+        assert_eq!(report["schema_version"], 13);
         assert_eq!(report["runs"].as_array().map(Vec::len), Some(2));
         assert!(
             report["methodology"]["preparation_lifecycle"]
@@ -5603,9 +5690,24 @@ core id : 0
         let profile = detect_machine_profile().expect("machine profile");
         assert!(!profile.hostname.is_empty());
         assert!(!profile.cpu_model.is_empty());
-        assert!(profile.cpu_threads > 0);
-        assert!(profile.cpu_physical_cores > 0);
-        assert!(profile.cpu_physical_cores <= profile.cpu_threads);
+        assert!(profile.available_logical_cpus > 0);
+        if let (Some(physical), Some(logical), Some(smt)) = (
+            profile.host_physical_cores,
+            profile.host_logical_cpus,
+            profile.host_smt_enabled,
+        ) {
+            assert!(physical <= logical);
+            assert_eq!(smt, physical < logical);
+        }
+        if let Some(physical) = profile.available_physical_cores {
+            assert!(physical <= profile.available_logical_cpus);
+            assert_eq!(
+                profile.available_smt_enabled,
+                Some(physical < profile.available_logical_cpus)
+            );
+        } else {
+            assert_eq!(profile.available_smt_enabled, None);
+        }
         assert!(profile.ram_total_bytes > 0);
         assert!(!profile.os.is_empty());
         assert!(!profile.kernel.is_empty());

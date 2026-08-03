@@ -9,6 +9,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 use ultra_kv::BitcaskEngineDurability;
+use ultra_kv::benchmark_framework::metrics::embedded::EmbeddedMetricsEndpoint;
 use ultra_kv::benchmark_framework::run_cache_path_diagnostic;
 use ultra_kv::benchmark_framework::run_cli as run_benchmark_cli;
 use ultra_kv::bootstrap::config::{
@@ -258,6 +259,13 @@ async fn run_hot_runtime() -> Result<(), Box<dyn std::error::Error>> {
             return Err(Box::new(error));
         }
     };
+    let embedded_metrics = match EmbeddedMetricsEndpoint::start_from_repository_env().await {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            telemetry.shutdown().await?;
+            return Err(error.into());
+        }
+    };
     let sweeper_shutdown = CancellationToken::new();
     let sweeper_task = tokio::spawn(run_hot_ttl_sweeper(
         engine,
@@ -275,10 +283,15 @@ async fn run_hot_runtime() -> Result<(), Box<dyn std::error::Error>> {
         KvError::Message(format!("HOT TTL sweeper failed during shutdown: {error}"))
     });
     report_shutdown_complete();
+    let embedded_metrics_shutdown_result = match embedded_metrics {
+        Some(endpoint) => endpoint.shutdown().await,
+        None => Ok(()),
+    };
     let telemetry_shutdown_result = telemetry.shutdown().await;
 
     server_result?;
     sweeper_result?;
+    embedded_metrics_shutdown_result?;
     telemetry_shutdown_result?;
     Ok(())
 }
@@ -419,6 +432,7 @@ async fn run_all_runtime() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let gateway = UnifiedGateway::bind(UnifiedGatewayConfig::from_env()?).await?;
+    let embedded_metrics = EmbeddedMetricsEndpoint::start_from_repository_env().await?;
 
     let server_shutdown = CancellationToken::new();
     let hot_sweeper_shutdown = CancellationToken::new();
@@ -458,6 +472,10 @@ async fn run_all_runtime() -> Result<(), Box<dyn std::error::Error>> {
         persistent_app.shutdown()
     );
     let telemetry_shutdown = telemetry.shutdown().await;
+    let embedded_metrics_shutdown = match embedded_metrics {
+        Some(endpoint) => endpoint.shutdown().await,
+        None => Ok(()),
+    };
 
     runtime_result?;
     hot_sweeper_result?;
@@ -465,6 +483,7 @@ async fn run_all_runtime() -> Result<(), Box<dyn std::error::Error>> {
     warm_shutdown?;
     cold_shutdown?;
     persistent_shutdown?;
+    embedded_metrics_shutdown?;
     telemetry_shutdown?;
     report_shutdown_complete();
     Ok(())

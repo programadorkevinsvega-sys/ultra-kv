@@ -54,10 +54,11 @@ There is no runtime fallback: startup fails when either variable is absent.
 
 At startup, UltraKV prints the requested worker policy, the Tokio workers it
 created, requested affinity, worker CPU set, process/cgroup allowed CPU set,
-and available physical/logical CPU counts. Remote benchmark schema 12 carries
-the same authoritative topology through the authenticated metrics agent. The
-agent counts the named `ukv-worker-*` threads and refuses to start when that
-observation differs from the required configuration.
+and available physical/logical CPU counts. Benchmark schema 13 separates host
+topology, load-generator affinity/cgroup availability, and the authoritative
+remote engine topology carried by UltraKV's embedded authenticated metrics
+endpoint. The endpoint counts the named `ukv-worker-*` threads and refuses to
+start when that observation differs from the required configuration.
 
 `physical_core_smt` means physical core/SMT topology is visible.
 `logical_vcpu` means the guest exposes only logical vCPUs; reports keep

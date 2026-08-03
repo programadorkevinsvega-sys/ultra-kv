@@ -30,6 +30,12 @@ pub(super) fn write_csv_to_writer(
         "concurrency",
         "repeat_index",
         "case_sequence",
+        "machine_host_physical_cores",
+        "machine_host_logical_cpus",
+        "machine_host_smt_enabled",
+        "generator_available_physical_cores",
+        "generator_available_logical_cpus",
+        "generator_available_smt_enabled",
         "ops_per_sec",
         "get_per_sec",
         "put_per_sec",
@@ -203,6 +209,32 @@ pub(super) fn write_csv_to_writer(
             run.concurrency.to_string(),
             run.repeat_index.to_string(),
             run.case_sequence.to_string(),
+            report
+                .machine
+                .host_physical_cores
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            report
+                .machine
+                .host_logical_cpus
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            report
+                .machine
+                .host_smt_enabled
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            report
+                .machine
+                .available_physical_cores
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            report.machine.available_logical_cpus.to_string(),
+            report
+                .machine
+                .available_smt_enabled
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
             format!("{:.4}", run.throughput_ops_per_sec),
             format!("{:.4}", run.workload.get_per_sec),
             format!("{:.4}", run.workload.put_per_sec),

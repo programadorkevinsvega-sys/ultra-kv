@@ -611,12 +611,12 @@ async fn start_external_targeted_hot(
     remote_metrics: Option<RemoteMetricsClient>,
 ) -> Result<StartedEngine> {
     let remote_metrics =
-        remote_metrics.context("remote HOT requires --ultrakv-ram-metrics-agent-endpoint")?;
+        remote_metrics.context("remote HOT requires --ultrakv-ram-metrics-endpoint")?;
     wait_targeted_ultrakv_ready(endpoint, EngineTarget::Hot).await?;
     let remote_probe = remote_metrics
         .probe()
         .await
-        .context("probe remote HOT metrics agent")?;
+        .context("probe remote HOT embedded metrics endpoint")?;
 
     Ok(StartedEngine {
         kind,

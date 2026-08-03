@@ -5,6 +5,7 @@ use bytes::Bytes;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
+use ultra_kv::benchmark_framework::metrics::remote_agent::RemoteMetricsClient;
 use ultra_kv::{
     EngineTarget, KvClient, SdkRoutingMode, ShardedKvClient, UltraKvClient, UltraKvClientConfig,
 };
@@ -38,6 +39,7 @@ async fn main_binary_prints_benchmark_help_and_exits_successfully()
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout)?;
     assert!(stdout.contains("benchmark framework"));
+    assert!(stdout.contains("--ultrakv-ram-metrics-endpoint"));
     assert!(stdout.contains("--dragonfly-endpoint"));
 
     for (name, value) in [
@@ -363,10 +365,52 @@ async fn main_binary_propagates_telemetry_storage_and_bind_failures()
 }
 
 #[tokio::test]
+async fn main_binary_rejects_missing_or_invalid_embedded_metrics_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let valid_token = "embedded-metrics-test-token-0000000000000000";
+    let missing_env = temp.path().join("missing-embedded-metrics.env");
+    std::fs::write(&missing_env, "ULTRA_KV_ENGINE=hot\n")?;
+
+    let mut missing = isolated_server_command(temp.path())?;
+    missing
+        .env("ULTRA_KV_ENGINE", "hot")
+        .env("ULTRA_KV_HOT_ENDPOINT", reserve_endpoint()?)
+        .env("ULTRA_KV_ENV_FILE", missing_env)
+        .env_remove("ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED");
+    assert!(command_exits_with_failure(missing).await?);
+
+    for (name, value) in [
+        ("ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED", "invalid"),
+        ("ULTRA_KV_BENCH_EMBEDDED_METRICS_BIND_ADDR", "invalid"),
+        ("ULTRA_KV_BENCH_EMBEDDED_METRICS_BIND_ADDR", "127.0.0.1:0"),
+        ("ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN", "short"),
+        ("ULTRA_KV_BENCH_EMBEDDED_METRICS_MAX_CONNECTIONS", "0"),
+        ("ULTRA_KV_BENCH_EMBEDDED_METRICS_SESSION_TIMEOUT_SECS", "0"),
+    ] {
+        let mut invalid = isolated_server_command(temp.path())?;
+        invalid
+            .env("ULTRA_KV_ENGINE", "hot")
+            .env("ULTRA_KV_HOT_ENDPOINT", reserve_endpoint()?)
+            .env("ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED", "true")
+            .env(
+                "ULTRA_KV_BENCH_EMBEDDED_METRICS_BIND_ADDR",
+                reserve_endpoint()?,
+            )
+            .env("ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN", valid_token)
+            .env(name, value);
+        assert!(command_exits_with_failure(invalid).await?, "{name}={value}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn main_binary_serves_requests_and_shuts_down_on_sigterm()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let endpoint = reserve_endpoint()?;
+    let embedded_metrics_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let embedded_metrics_endpoint = embedded_metrics_listener.local_addr()?.to_string();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ultra-kv"));
     for item in dotenvy::from_path_iter(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".env.example"),
@@ -378,6 +422,10 @@ async fn main_binary_serves_requests_and_shuts_down_on_sigterm()
         .current_dir(temp.path())
         .env("ULTRA_KV_ENGINE", "hot")
         .env("ULTRA_KV_HOT_ENDPOINT", endpoint.as_str())
+        .env(
+            "ULTRA_KV_BENCH_EMBEDDED_METRICS_BIND_ADDR",
+            embedded_metrics_endpoint,
+        )
         .env("ULTRA_KV_LOG_DIR", temp.path().join("logs"))
         .env_remove("ULTRA_KV_LOGGING_ENABLED")
         .env_remove("ULTRA_KV_METRICS_ENABLED")
@@ -402,6 +450,58 @@ async fn main_binary_serves_requests_and_shuts_down_on_sigterm()
             client.get(Bytes::from_static(b"main-binary")).await?,
             Some(Bytes::from_static(b"value"))
         );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    let status = terminate(&mut child).await?;
+    interaction?;
+    assert!(status.success(), "server exited with {status}");
+    drop(embedded_metrics_listener);
+    Ok(())
+}
+
+#[tokio::test]
+async fn main_binary_serves_authenticated_metrics_without_sidecar()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let endpoint = reserve_endpoint()?;
+    let metrics_endpoint = reserve_endpoint()?;
+    let token = "embedded-metrics-test-token-0000000000000000";
+    let mut command = isolated_server_command(temp.path())?;
+    command
+        .env("ULTRA_KV_ENGINE", "hot")
+        .env("ULTRA_KV_HOT_ENDPOINT", endpoint.as_str())
+        .env("ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED", "true")
+        .env(
+            "ULTRA_KV_BENCH_EMBEDDED_METRICS_BIND_ADDR",
+            metrics_endpoint.as_str(),
+        )
+        .env("ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN", token)
+        .env("ULTRA_KV_LOG_DIR", temp.path().join("embedded-logs"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn()?;
+    let child_pid = child.id().expect("spawned UltraKV PID");
+
+    let interaction = async {
+        let mut engine = wait_for_engine_client(endpoint.as_str(), EngineTarget::Hot).await?;
+        engine.ping().await?;
+        let metrics = RemoteMetricsClient::new(metrics_endpoint, token, 1_000)?;
+        let mut probe = None;
+        for _ in 0..SERVER_WAIT_ATTEMPTS {
+            match metrics.probe().await {
+                Ok(value) => {
+                    probe = Some(value);
+                    break;
+                }
+                Err(_) => sleep(Duration::from_millis(10)).await,
+            }
+        }
+        let probe = probe.ok_or("embedded metrics endpoint did not become ready")?;
+        assert_eq!(probe.target_pid, child_pid);
+        assert!(probe.runtime_topology.is_some());
+        assert!(metrics.snapshot().await?.rss_bytes > 0);
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

@@ -56,7 +56,7 @@ pub fn write_markdown(report: &BenchmarkReport, path: &Path) -> Result<()> {
     );
     out.push_str(
         format!(
-            "- Remote metrics agents: UltraKV `{:?}`, Redis memory `{:?}`, Redis AOF `{:?}`, Valkey `{:?}`, Dragonfly `{:?}`; timeout `{}` ms\n",
+            "- Remote metrics endpoints: UltraKV embedded `{:?}`, Redis agent `{:?}`, Redis AOF agent `{:?}`, Valkey agent `{:?}`, Dragonfly agent `{:?}`; timeout `{}` ms\n",
             report.config.metrics_agents.ultrakv_ram_endpoint,
             report.config.metrics_agents.redis_memory_endpoint,
             report.config.metrics_agents.redis_aof_endpoint,
@@ -117,13 +117,22 @@ pub fn write_markdown(report: &BenchmarkReport, path: &Path) -> Result<()> {
     out.push_str("## Reproducibility\n\n");
     out.push_str(
         format!(
-            "- Machine: `{}`; CPU: `{}`; physical cores: `{}`; logical CPUs: `{}`; SMT: `{}`; RAM: `{:.2} GiB`\n",
+            "- Machine host: `{}`; CPU: `{}`; physical cores: `{}`; logical CPUs: `{}`; SMT: `{}`; RAM: `{:.2} GiB`\n",
             report.machine.hostname,
             report.machine.cpu_model,
-            report.machine.cpu_physical_cores,
-            report.machine.cpu_threads,
-            report.machine.smt_enabled,
+            optional_usize(report.machine.host_physical_cores),
+            optional_usize(report.machine.host_logical_cpus),
+            optional_bool(report.machine.host_smt_enabled),
             report.machine.ram_total_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        )
+        .as_str(),
+    );
+    out.push_str(
+        format!(
+            "- Load-generator CPU availability: physical cores: `{}`; logical CPUs: `{}`; SMT: `{}`\n",
+            optional_usize(report.machine.available_physical_cores),
+            report.machine.available_logical_cpus,
+            optional_bool(report.machine.available_smt_enabled),
         )
         .as_str(),
     );
@@ -529,6 +538,14 @@ fn optional_integer(value: Option<u64>) -> String {
     value
         .map(|value| value.to_string())
         .unwrap_or_else(|| String::from("n/a"))
+}
+
+fn optional_usize(value: Option<usize>) -> String {
+    value.map_or_else(|| String::from("n/a"), |value| value.to_string())
+}
+
+fn optional_bool(value: Option<bool>) -> String {
+    value.map_or_else(|| String::from("n/a"), |value| value.to_string())
 }
 
 fn optional_number(value: Option<f64>, precision: usize) -> String {

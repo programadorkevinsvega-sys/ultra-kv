@@ -134,7 +134,7 @@ fn malformed_and_unbounded_cli_values_are_rejected() {
         "--generator-cpuset",
         "--engine-cpuset",
         "--ultrakv-ram-endpoint",
-        "--ultrakv-ram-metrics-agent-endpoint",
+        "--ultrakv-ram-metrics-endpoint",
         "--redis-endpoint",
         "--redis-pid",
         "--redis-metrics-agent-endpoint",
@@ -202,6 +202,14 @@ fn malformed_and_unbounded_cli_values_are_rejected() {
         (vec!["--engines", "unknown"], "unknown engine token"),
         (vec!["--scenarios", "unknown"], "unknown scenario token"),
         (vec!["--data-root", " "], "data root must not be empty"),
+        (
+            vec!["--ultrakv-ram-endpoint", "127.0.0.1:6380"],
+            "--ultrakv-ram-metrics-endpoint is required",
+        ),
+        (
+            vec!["--ultrakv-ram-metrics-agent-endpoint", "127.0.0.1:6410"],
+            "unknown benchmark arg",
+        ),
         (
             vec!["--redis-endpoint", "127.0.0.1:6379"],
             "--redis-pid or --redis-metrics-agent-endpoint is required",

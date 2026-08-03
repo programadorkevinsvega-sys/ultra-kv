@@ -311,10 +311,11 @@ cuenta los threads `ukv-worker-*`; aborta si la cantidad observada no coincide.
 El modo `physical_core_smt` confirma topologia fisica visible;
 `logical_vcpu` declara que el hipervisor solo expone vCPU y deja el conteo
 fisico como `n/a`.
-Los reportes schema 12 muestran esta topologia en `Engine Runtime
-Configuration`. El campo `Engine total process threads` del diagnostico del
-scheduler incluye main, auxiliares y cualquier blocking thread, por lo que no
-debe interpretarse como cantidad de workers Tokio.
+Los reportes schema 13 separan la topologia completa del host, la capacidad
+efectiva del generador bajo afinidad/cgroup y la topologia del motor en `Engine
+Runtime Configuration`. El campo `Engine total process threads` del diagnostico
+del scheduler incluye main, auxiliares y cualquier blocking thread, por lo que
+no debe interpretarse como cantidad de workers Tokio.
 
 En un host dedicado con concurrencia extrema sostenida puede evaluarse este
 perfil explícito:
@@ -557,66 +558,35 @@ VPC y preferiblemente la misma zona de disponibilidad. Ejecute cada servidor
 por separado para evitar competencia por recursos y registre RTT, ancho de
 banda, placement y throttling de la instancia.
 
-Un runner en la VM cliente no puede leer RSS, `/proc` ni PMU de procesos que
-viven en otras VMs. UltraKV incluye el binario
-`benchmark_metrics_agent`, que se ejecuta en cada VM servidor y delimita la
-misma ventana medida para RSS, CPU, I/O, scheduler y, cuando se solicita,
-`perf`.
+Un runner en otra VM no puede leer RSS, `/proc` ni PMU del backend. UltraKV
+resuelve esto con un endpoint de metricas autenticado dentro del mismo proceso
+HOT. No se inicia `benchmark_metrics_agent`, no se reserva una vCPU y el PID
+medido siempre es el propio backend. El endpoint delimita la ventana de CPU,
+RSS, I/O, scheduler y `perf` solicitada por el cliente.
 
-El agente es estrictamente opt-in. Con
-`ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=false` sale sin abrir un listener ni
-crear tareas. Cuando está habilitado exige un token de al menos 32 bytes, un
-PID fijo y el nombre esperado de su ejecutable; rechaza reutilización de PID,
-sesiones simultáneas y tramas no acotadas. El token nunca se escribe en el
-reporte ni en el checkpoint. La afinidad `auto` exige que el motor excluya al
-menos un núcleo físico completo, fija el agente a la CPU reservada menos
-ocupada y vuelve a comprobar la separación durante cada solicitud.
-
-Compile los binarios en las dos VM servidor:
-
-```bash
-cargo build --release --bin ultra-kv --bin benchmark_metrics_agent
-```
-
-En cada servidor, configure el agente en `.env` y ejecútelo después de iniciar
-el motor:
+El endpoint es estrictamente opt-in. Deshabilitado no abre listener, no crea
+tareas, muestreadores ni estado opcional. En la VM UltraKV configure:
 
 ```dotenv
-ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=true
-ULTRA_KV_BENCH_METRICS_AGENT_BIND_ADDR=10.0.0.212:6410
-ULTRA_KV_BENCH_METRICS_AGENT_TOKEN=<secreto-aleatorio-compartido>
-ULTRA_KV_BENCH_METRICS_AGENT_TARGET_PID=<pid-host-del-motor>
-ULTRA_KV_BENCH_METRICS_AGENT_EXPECTED_EXECUTABLE=ultra-kv
-ULTRA_KV_BENCH_METRICS_AGENT_DISK_DEVICE=
-ULTRA_KV_BENCH_METRICS_AGENT_CPUSET=auto
-ULTRA_KV_BENCH_METRICS_AGENT_MAX_CONNECTIONS=16
-ULTRA_KV_BENCH_METRICS_AGENT_SESSION_TIMEOUT_SECS=120
+ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED=true
+ULTRA_KV_BENCH_EMBEDDED_METRICS_BIND_ADDR=10.0.0.212:6410
+ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN=<secreto-aleatorio-compartido>
+ULTRA_KV_BENCH_EMBEDDED_METRICS_DISK_DEVICE=
+ULTRA_KV_BENCH_EMBEDDED_METRICS_MAX_CONNECTIONS=16
+ULTRA_KV_BENCH_EMBEDDED_METRICS_SESSION_TIMEOUT_SECS=120
+ULTRA_KV_BENCH_METRICS_AGENT_ENABLED=false
 ```
 
-La forma recomendada para UltraKV evita seleccionar CPU y actualizar PID
-manualmente. Primero inspeccione el plan y luego arranque ambos procesos:
+Compile e inicie solamente UltraKV. El endpoint se crea y se destruye junto al
+backend:
 
 ```bash
-./scripts/run_ultrakv_with_metrics_agent.sh --dry-run
-./scripts/run_ultrakv_with_metrics_agent.sh
+cargo build --release --locked --bin ultra-kv
+./target/release/ultra-kv
 ```
 
-El lanzador inicia HOT, descarta CPU permitidas pero offline, reserva
-automáticamente el núcleo físico/SMT menos ocupado cuando la topología está
-disponible y usa una vCPU lógica dedicada cuando el hipervisor no la expone.
-También inyecta el PID real al agente y detiene ambos procesos con `Ctrl+C`. El
-`TARGET_PID` de `.env` sólo se usa al ejecutar el agente de forma independiente.
-
-`auto` no modifica silenciosamente la afinidad del motor. Reserve primero un
-grupo de CPU con el lanzador, `taskset`, cpuset/cgroup o la configuración CPU
-de Docker. Con topología física visible, todos los hilos SMT del grupo deben
-quedar fuera del motor; en una VM opaca la garantía se limita a una vCPU del
-scheduler invitado. Consulte el runbook para el procedimiento manual.
-
-Para Redis dentro de Docker, `TARGET_PID` es el PID del host obtenido con
-`docker inspect -f '{{.State.Pid}}' <contenedor>` y el ejecutable esperado suele
-ser `redis-server`. En la VM cliente use los endpoints privados del motor y del
-agente; no pase `--redis-pid`:
+En la VM cliente use el endpoint de datos y el endpoint embebido. El cliente
+lee el mismo `ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN` desde su `.env`:
 
 ```bash
 ULTRA_KV_BENCH_TARGETED_HOT=true \
@@ -631,17 +601,17 @@ cargo run --release -- benchmark \
   --duration-secs 10 \
   --repeats 3 \
   --ultrakv-ram-endpoint 10.0.0.212:6380 \
-  --ultrakv-ram-metrics-agent-endpoint 10.0.0.212:6410 \
+  --ultrakv-ram-metrics-endpoint 10.0.0.212:6410 \
   --redis-endpoint 10.0.0.213:6379 \
   --redis-metrics-agent-endpoint 10.0.0.213:6410 \
   --output reports/aws_three_vm_get
 ```
 
-El token se lee de `ULTRA_KV_BENCH_METRICS_AGENT_TOKEN` en el `.env` de la VM
-cliente. El protocolo de control está autenticado pero no cifra el tráfico:
-exponga los puertos de motor y agente sólo por IP privada, limite el security
-group al origen de la VM cliente y no los publique a Internet. El runbook
-completo está en `doc/operations/benchmark-metrics-agent.md`.
+Redis, Valkey y Dragonfly siguen necesitando el sidecar porque sus procesos no
+implementan este endpoint. El protocolo de control esta autenticado pero no
+cifra el trafico: exponga ambos puertos UltraKV solo por IP privada, limite el
+security group al origen de la VM cliente y no los publique a Internet. El
+runbook completo esta en `doc/operations/benchmark-metrics-agent.md`.
 
 ## Estructura del repositorio
 

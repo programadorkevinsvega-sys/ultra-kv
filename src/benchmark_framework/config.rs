@@ -66,8 +66,8 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
     let perf_l2_misses_event = non_empty_env("ULTRA_KV_BENCH_PERF_L2_MISSES_EVENT");
     let ultrakv_ram_endpoint_env = non_empty_env("ULTRA_KV_BENCH_ULTRAKV_RAM_ENDPOINT");
     let mut ultrakv_ram_endpoint = None::<String>;
-    let mut ultrakv_ram_agent_endpoint =
-        non_empty_env("ULTRA_KV_BENCH_ULTRAKV_RAM_METRICS_AGENT_ENDPOINT");
+    let mut ultrakv_ram_metrics_endpoint =
+        non_empty_env("ULTRA_KV_BENCH_ULTRAKV_RAM_METRICS_ENDPOINT");
     let redis_endpoint_env = non_empty_env("ULTRA_KV_BENCH_REDIS_ENDPOINT");
     let mut redis_endpoint = None::<String>;
     let mut redis_pid = None::<u32>;
@@ -87,6 +87,7 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
     let mut dragonfly_pid = None::<u32>;
     let mut dragonfly_agent_endpoint =
         non_empty_env("ULTRA_KV_BENCH_DRAGONFLY_METRICS_AGENT_ENDPOINT");
+    let ultrakv_metrics_token = non_empty_env("ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN");
     let metrics_agent_token = non_empty_env("ULTRA_KV_BENCH_METRICS_AGENT_TOKEN");
     let metrics_agent_request_timeout_ms =
         non_empty_env("ULTRA_KV_BENCH_METRICS_AGENT_REQUEST_TIMEOUT_MS")
@@ -224,11 +225,11 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
                 ultrakv_ram_endpoint = Some(next.clone());
                 idx += 2;
             }
-            "--ultrakv-ram-metrics-agent-endpoint" => {
+            "--ultrakv-ram-metrics-endpoint" => {
                 let next = args
                     .get(idx + 1)
-                    .context("--ultrakv-ram-metrics-agent-endpoint requires a value")?;
-                ultrakv_ram_agent_endpoint = Some(next.clone());
+                    .context("--ultrakv-ram-metrics-endpoint requires a value")?;
+                ultrakv_ram_metrics_endpoint = Some(next.clone());
                 idx += 2;
             }
             "--redis-endpoint" => {
@@ -401,7 +402,7 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
     if data_root.trim().is_empty() {
         bail!("benchmark data root must not be empty");
     }
-    if ultrakv_ram_endpoint.is_none() && ultrakv_ram_agent_endpoint.is_some() {
+    if ultrakv_ram_endpoint.is_none() && ultrakv_ram_metrics_endpoint.is_some() {
         ultrakv_ram_endpoint = ultrakv_ram_endpoint_env;
     }
     if redis_endpoint.is_none() && (redis_pid.is_some() || redis_agent_endpoint.is_some()) {
@@ -420,11 +421,9 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
     {
         dragonfly_endpoint = dragonfly_endpoint_env;
     }
-    validate_external_monitor(
-        "ultrakv-ram",
+    validate_ultrakv_remote_metrics(
         ultrakv_ram_endpoint.as_deref(),
-        None,
-        ultrakv_ram_agent_endpoint.as_deref(),
+        ultrakv_ram_metrics_endpoint.as_deref(),
     )?;
     validate_external_monitor(
         "redis",
@@ -459,7 +458,6 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
         dragonfly_agent_endpoint.as_deref(),
     )?;
     let any_metrics_agent = [
-        ultrakv_ram_agent_endpoint.as_deref(),
         redis_agent_endpoint.as_deref(),
         redis_aof_agent_endpoint.as_deref(),
         valkey_agent_endpoint.as_deref(),
@@ -469,6 +467,11 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
     .any(|endpoint| endpoint.is_some());
     if metrics_agent_request_timeout_ms == 0 {
         bail!("ULTRA_KV_BENCH_METRICS_AGENT_REQUEST_TIMEOUT_MS must be > 0");
+    }
+    if ultrakv_ram_metrics_endpoint.is_some() && ultrakv_metrics_token.is_none() {
+        bail!(
+            "ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN is required for the remote UltraKV metrics endpoint"
+        );
     }
     if any_metrics_agent && metrics_agent_token.is_none() {
         bail!("ULTRA_KV_BENCH_METRICS_AGENT_TOKEN is required for remote metrics agents");
@@ -506,13 +509,14 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
         dragonfly_endpoint,
         dragonfly_pid,
         metrics_agents: BenchmarkMetricsAgents {
-            ultrakv_ram_endpoint: ultrakv_ram_agent_endpoint,
+            ultrakv_ram_endpoint: ultrakv_ram_metrics_endpoint,
             redis_memory_endpoint: redis_agent_endpoint,
             redis_aof_endpoint: redis_aof_agent_endpoint,
             valkey_endpoint: valkey_agent_endpoint,
             dragonfly_endpoint: dragonfly_agent_endpoint,
             request_timeout_ms: metrics_agent_request_timeout_ms,
-            token: metrics_agent_token,
+            ultrakv_token: ultrakv_metrics_token,
+            external_agent_token: metrics_agent_token,
         },
         output_dir,
     })
@@ -586,6 +590,21 @@ fn validate_external_monitor(
         (None, Some(_), _) => bail!("--{engine}-endpoint is required with --{engine}-pid"),
         (None, _, Some(_)) => {
             bail!("--{engine}-endpoint is required with --{engine}-metrics-agent-endpoint")
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_ultrakv_remote_metrics(
+    endpoint: Option<&str>,
+    metrics_endpoint: Option<&str>,
+) -> Result<()> {
+    match (endpoint, metrics_endpoint) {
+        (Some(_), None) => {
+            bail!("--ultrakv-ram-metrics-endpoint is required with --ultrakv-ram-endpoint")
+        }
+        (None, Some(_)) => {
+            bail!("--ultrakv-ram-endpoint is required with --ultrakv-ram-metrics-endpoint")
         }
         _ => Ok(()),
     }
@@ -723,7 +742,7 @@ pub fn print_help() {
 --hardware-counters <mode>   off, auto, or required (env: ULTRA_KV_BENCH_PERF_MODE)\n\
 --data-root <dir>             working data root (env: ULTRA_KV_BENCH_TMPDIR)\n\
 --ultrakv-ram-endpoint <host:port> use an already running remote HOT server\n\
---ultrakv-ram-metrics-agent-endpoint <host:port> metrics agent for remote HOT\n\
+--ultrakv-ram-metrics-endpoint <host:port> embedded metrics endpoint for remote HOT\n\
 --redis-endpoint <host:port>  override ULTRA_KV_BENCH_REDIS_ENDPOINT\n\
 --redis-pid <u32>             host PID monitored for external redis\n\
 --redis-metrics-agent-endpoint <host:port> remote metrics agent instead of local PID\n\

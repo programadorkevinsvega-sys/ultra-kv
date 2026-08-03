@@ -1,4 +1,5 @@
 pub mod affinity;
+pub mod embedded;
 pub mod perf;
 pub mod process;
 pub mod remote_agent;

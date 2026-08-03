@@ -33,10 +33,11 @@ UltraKV no aplica fallback: si falta cualquiera de las dos variables, el
 arranque falla de forma explícita.
 
 El arranque informa los workers Tokio creados, afinidad efectiva y CPU
-permitidas. En benchmarks remotos, el agente valida esos workers por nombre y
-el reporte schema 12 los separa del numero total de threads del proceso. Usa
-`Tokio workers created` para evaluar el runtime; `Engine total process threads`
-tambien incluye main, auxiliares y blocking threads.
+permitidas. En benchmarks remotos, el endpoint de metricas embebido valida esos
+workers por nombre y el reporte schema 13 separa host, generador, motor y numero
+total de threads del proceso. Usa `Tokio workers created` para evaluar el
+runtime; `Engine total process threads` tambien incluye main, auxiliares y
+blocking threads.
 
 Para cargas dedicadas y sostenidas alrededor de C124 puede evaluarse
 `logical + logical`. Alcanzó 2,165 millones GET/s, pero consumió más CPU y
@@ -53,6 +54,21 @@ cargo run --release -- benchmark --help
 La preparación de datos y la verificación de correctitud se ejecutan fuera de la
 ventana medida. Mantén `ULTRA_KV_BENCH_PREFILL_CONCURRENCY` idéntica entre
 ejecuciones comparadas.
+
+Para medir un backend remoto sin sidecar, habilita el endpoint dentro de la VM
+UltraKV. Deshabilitado no crea listener ni tareas:
+
+```dotenv
+ULTRA_KV_BENCH_EMBEDDED_METRICS_ENABLED=true
+ULTRA_KV_BENCH_EMBEDDED_METRICS_BIND_ADDR=10.0.0.212:6410
+ULTRA_KV_BENCH_EMBEDDED_METRICS_TOKEN=<secreto-de-al-menos-32-bytes>
+ULTRA_KV_BENCH_EMBEDDED_METRICS_DISK_DEVICE=
+ULTRA_KV_BENCH_EMBEDDED_METRICS_MAX_CONNECTIONS=16
+ULTRA_KV_BENCH_EMBEDDED_METRICS_SESSION_TIMEOUT_SECS=120
+```
+
+El cliente usa el mismo token y `--ultrakv-ram-metrics-endpoint`. Los agentes
+separados quedan reservados para Redis y otros motores externos.
 
 ## En producción (NVMe)
 

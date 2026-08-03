@@ -73,7 +73,7 @@ async fn benchmark_cli_runs_isolated_ultrakv_cases_and_writes_every_artifact()
 
     let report: serde_json::Value =
         serde_json::from_slice(fs::read(run_dir.join("report.json"))?.as_slice())?;
-    assert_eq!(report["schema_version"], 12);
+    assert_eq!(report["schema_version"], 13);
     assert_eq!(report["runs"].as_array().map(Vec::len), Some(2));
     assert!(report["runs"][0]["monitored_pid"].as_u64().is_some());
     assert!(
