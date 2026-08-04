@@ -164,6 +164,19 @@ pub trait KvEngine {
         ))
     }
 
+    /// Provides scoped access to an immediate GET result.
+    ///
+    /// HOT overrides this method so the targeted TCP path can encode the value
+    /// while holding the DashMap read guard, avoiding an owned value clone.
+    fn get_immediate_with_value<R>(
+        &mut self,
+        key: &[u8],
+        consume: impl FnOnce(Option<&[u8]>) -> R,
+    ) -> KvResult<R> {
+        let value = self.get_immediate(key)?;
+        Ok(consume(value.as_ref().map(AsRef::as_ref)))
+    }
+
     fn set<'operation>(
         &'operation mut self,
         key: &'operation [u8],

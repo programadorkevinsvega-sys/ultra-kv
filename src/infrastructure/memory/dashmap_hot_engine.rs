@@ -133,6 +133,57 @@ impl HotEngine {
         }
     }
 
+    #[inline(always)]
+    fn lookup_borrowed<R>(
+        &self,
+        key: &[u8],
+        count_request: bool,
+        consume: impl FnOnce(Option<&[u8]>) -> R,
+    ) -> KvResult<R> {
+        self.validate_key(key)?;
+        let mut consume = Some(consume);
+        match self.cache.lookup_with(key, now_ms, |record| {
+            let Some(consume) = consume.take() else {
+                return Err(KvError::InvalidData(
+                    "HOT borrowed lookup consumer was already used",
+                ));
+            };
+            Ok(consume(Some(record.value())))
+        }) {
+            HotLookup::Hit(result) => {
+                if count_request {
+                    self.record_hit();
+                }
+                result
+            }
+            HotLookup::Expired(record) => {
+                if self.cache.remove_if_record(key, &record) {
+                    self.record_expirations(1);
+                }
+                if count_request {
+                    self.record_miss();
+                }
+                let Some(consume) = consume.take() else {
+                    return Err(KvError::InvalidData(
+                        "HOT borrowed miss consumer was already used",
+                    ));
+                };
+                Ok(consume(None))
+            }
+            HotLookup::Miss => {
+                if count_request {
+                    self.record_miss();
+                }
+                let Some(consume) = consume.take() else {
+                    return Err(KvError::InvalidData(
+                        "HOT borrowed miss consumer was already used",
+                    ));
+                };
+                Ok(consume(None))
+            }
+        }
+    }
+
     fn set_hot(&self, key: &[u8], value: &[u8], ttl_ms: Option<u64>) -> KvResult<()> {
         self.validate_key(key)?;
         self.validate_value(value)?;
@@ -246,6 +297,15 @@ impl KvEngine for HotEngine {
         self.get_now(key)
     }
 
+    #[inline(always)]
+    fn get_immediate_with_value<R>(
+        &mut self,
+        key: &[u8],
+        consume: impl FnOnce(Option<&[u8]>) -> R,
+    ) -> KvResult<R> {
+        self.lookup_borrowed(key, true, consume)
+    }
+
     fn set<'operation>(
         &'operation mut self,
         key: &'operation [u8],
@@ -309,5 +369,59 @@ fn now_ms() -> u64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration.as_millis().min(u128::from(u64::MAX)) as u64,
         Err(_) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![cfg_attr(coverage_nightly, coverage(off))]
+
+    use crate::application::engine::KvEngine;
+    use crate::domain::entities::storage::StorageClass;
+    use crate::domain::ports::local_ram_engine::LocalRamEngineConfig;
+
+    use super::HotEngine;
+
+    fn config() -> LocalRamEngineConfig {
+        LocalRamEngineConfig {
+            max_key_bytes: 64,
+            max_value_bytes: 1_024,
+            max_ttl_ms: 60_000,
+            max_entries: 16,
+            max_memory_bytes: 1 << 20,
+            metrics_enabled: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn borrowed_immediate_get_preserves_hits_misses_and_binary_values() {
+        let mut engine = HotEngine::new(config()).expect("valid HOT config");
+        engine
+            .set(b"key", b"binary\0value", None, StorageClass::Hot)
+            .await
+            .expect("set HOT value");
+
+        let hit = engine
+            .get_immediate_with_value(b"key", |value| value.map(<[u8]>::to_vec))
+            .expect("borrowed HOT hit");
+        assert_eq!(hit.as_deref(), Some(b"binary\0value".as_slice()));
+        let miss = engine
+            .get_immediate_with_value(b"missing", |value| value.map(<[u8]>::to_vec))
+            .expect("borrowed HOT miss");
+        assert_eq!(miss, None);
+
+        let stats = engine.stats();
+        assert_eq!(stats.hits, 1);
+        assert_eq!(stats.misses, 1);
+        assert_eq!(stats.items, 1);
+    }
+
+    #[test]
+    fn borrowed_immediate_get_rejects_invalid_keys_before_consuming() {
+        let mut engine = HotEngine::new(config()).expect("valid HOT config");
+        let consumed = std::cell::Cell::new(false);
+        let result = engine.get_immediate_with_value(b"", |_| consumed.set(true));
+        assert!(result.is_err());
+        assert!(!consumed.get());
     }
 }

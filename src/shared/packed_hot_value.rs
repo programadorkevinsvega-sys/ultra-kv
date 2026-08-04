@@ -139,6 +139,11 @@ impl PackedHotValue {
         self.header_bytes().saturating_add(self.key_len())
     }
 
+    #[cfg(test)]
+    pub(crate) fn reference_count_for_test(&self) -> u32 {
+        self.reference_count().load(Ordering::Relaxed)
+    }
+
     fn expires_at_ms(&self) -> Option<u64> {
         if !self.has_ttl() {
             return None;

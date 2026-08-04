@@ -1,6 +1,6 @@
 use std::array;
 use std::future::Future;
-use std::io::{self, IoSlice};
+use std::io;
 use std::net::SocketAddr;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, info, info_span, warn};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::application::engine::{EngineValue, KvEngine};
+use crate::application::engine::KvEngine;
 use crate::application::use_cases::EngineStats;
 use crate::domain::entities::storage::StorageClass;
 use crate::infrastructure::protocol::{
@@ -46,11 +46,6 @@ use crate::shared::network::TCP_BUSY_POLL_MAX_MICROS;
 #[cfg(target_os = "linux")]
 const LINUX_BUSY_POLL_SYSCTL: &str = "/proc/sys/net/core/busy_poll";
 const V2_BATCH_TIME_CHECK_INTERVAL: usize = 32;
-#[cfg(unix)]
-const V2_MAX_WRITE_IO_SLICES: usize = 1_024;
-#[cfg(not(unix))]
-const V2_MAX_WRITE_IO_SLICES: usize = 64;
-
 pub const TCP_OPERATIONS: [&str; 8] = [
     "ping",
     "get",
@@ -1072,11 +1067,6 @@ struct TargetedConnectionContext<'context> {
     shutdown: &'context CancellationToken,
 }
 
-struct PendingV2Value {
-    insert_at: usize,
-    value: EngineValue,
-}
-
 #[derive(Clone, Copy)]
 struct V2BatchSummary {
     operations: usize,
@@ -1109,7 +1099,6 @@ where
     } = context;
     let mut read_buffer = BytesMut::with_capacity(8 * 1024);
     let mut write_buffer = BytesMut::with_capacity(8 * 1024);
-    let mut pending_values = Vec::with_capacity(config.v2_pipeline_max_ops);
     let mut buffered_header = None;
     let mut request_sequence = 1_u64;
     loop {
@@ -1140,7 +1129,6 @@ where
                 telemetry.bytes_received(header.frame_len as u64);
             }
             let response_start = write_buffer.len();
-            let pending_values_before = pending_values.len();
             let payload_start = frame_start + V2_DIRECT_REQUEST_HEADER_BYTES;
             let payload = &read_buffer[payload_start..frame_end];
             let request_id = request_sequence;
@@ -1152,7 +1140,7 @@ where
                 .and_then(|observation| observation.span.as_ref());
             let response_failed = if header.opcode == V2Opcode::Get && E::GET_HAS_IMMEDIATE_PATH {
                 let _entered = request_span.map(tracing::Span::enter);
-                execute_v2_immediate_get(engine, payload, &mut write_buffer, &mut pending_values)?
+                execute_v2_immediate_get(engine, payload, &mut write_buffer)?
             } else {
                 let operation = execute_v2_request(
                     engine,
@@ -1164,7 +1152,6 @@ where
                         telemetry,
                     },
                     &mut write_buffer,
-                    &mut pending_values,
                 );
                 if let Some(span) = request_span {
                     operation.instrument(span.clone()).await?
@@ -1175,12 +1162,7 @@ where
             if let Some(observation) = observation.as_mut() {
                 observation.response_failed = response_failed;
             }
-            let retained_value_bytes = pending_values[pending_values_before..]
-                .iter()
-                .map(|pending| pending.value.as_ref().len())
-                .sum::<usize>();
-            let encoded_len =
-                write_buffer.len().saturating_sub(response_start) + retained_value_bytes;
+            let encoded_len = write_buffer.len().saturating_sub(response_start);
             batch_ops = batch_ops.saturating_add(1);
             batch_response_bytes = batch_response_bytes.saturating_add(encoded_len as u64);
             if let Some(observation) = observation {
@@ -1225,7 +1207,6 @@ where
         flush_v2_batch(
             stream,
             &mut write_buffer,
-            &mut pending_values,
             &mut observations,
             V2BatchSummary {
                 operations: batch_ops,
@@ -1407,7 +1388,6 @@ fn report_invalid_protocol(error: &KvError) {
 async fn flush_v2_batch<S, O>(
     stream: &mut S,
     write_buffer: &mut BytesMut,
-    pending_values: &mut Vec<PendingV2Value>,
     observations: &mut O,
     summary: V2BatchSummary,
     io_timeout: Duration,
@@ -1418,15 +1398,9 @@ where
     O: RequestObservations,
 {
     if write_buffer.is_empty() {
-        pending_values.clear();
         return Ok(());
     }
-    let send_result = match timeout(
-        io_timeout,
-        write_all_v2_vectored(stream, write_buffer, pending_values),
-    )
-    .await
-    {
+    let send_result = match timeout(io_timeout, stream.write_all(write_buffer)).await {
         Ok(Ok(())) => {
             if O::ENABLED {
                 telemetry.bytes_sent(summary.encoded_response_bytes);
@@ -1454,52 +1428,7 @@ where
     }
     observations.observe_batch(telemetry, send_failed);
     write_buffer.clear();
-    pending_values.clear();
     send_result
-}
-
-async fn write_all_v2_vectored<S>(
-    stream: &mut S,
-    write_buffer: &[u8],
-    pending_values: &[PendingV2Value],
-) -> io::Result<()>
-where
-    S: AsyncWrite + Unpin,
-{
-    if pending_values.is_empty() {
-        return stream.write_all(write_buffer).await;
-    }
-
-    let mut slices = Vec::with_capacity(pending_values.len().saturating_mul(2).saturating_add(1));
-    let mut buffer_offset = 0usize;
-    for pending in pending_values {
-        if pending.insert_at > buffer_offset {
-            slices.push(IoSlice::new(
-                &write_buffer[buffer_offset..pending.insert_at],
-            ));
-        }
-        if !pending.value.as_ref().is_empty() {
-            slices.push(IoSlice::new(pending.value.as_ref()));
-        }
-        buffer_offset = pending.insert_at;
-    }
-    if buffer_offset < write_buffer.len() {
-        slices.push(IoSlice::new(&write_buffer[buffer_offset..]));
-    }
-
-    let mut remaining = slices.as_mut_slice();
-    while !remaining.is_empty() {
-        let slice_count = remaining.len().min(V2_MAX_WRITE_IO_SLICES);
-        let written = stream.write_vectored(&remaining[..slice_count]).await?;
-        if written == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "failed to write native v2 response batch",
-            ));
-        }
-        IoSlice::advance_slices(&mut remaining, written);
-    }
-    Ok(())
 }
 
 fn observe_pending_request(
@@ -1539,18 +1468,15 @@ fn execute_v2_immediate_get<E>(
     engine: &mut E,
     key: &[u8],
     output: &mut BytesMut,
-    pending_values: &mut Vec<PendingV2Value>,
 ) -> io::Result<bool>
 where
     E: KvEngine,
 {
-    match engine.get_immediate(key) {
-        Ok(Some(value)) => append_v2_value_response(output, pending_values, value)
-            .map(|_| false)
-            .map_err(io::Error::other),
-        Ok(None) => append_v2_empty_response(output, V2Status::NotFound)
-            .map(|_| false)
-            .map_err(io::Error::other),
+    match engine.get_immediate_with_value(key, |value| match value {
+        Some(value) => append_v2_value_response(output, value),
+        None => append_v2_empty_response(output, V2Status::NotFound),
+    }) {
+        Ok(encoded) => encoded.map(|_| false).map_err(io::Error::other),
         Err(error) => append_engine_error(output, &error),
     }
 }
@@ -1562,7 +1488,6 @@ async fn execute_v2_request<E>(
     payload: &[u8],
     context: V2RequestExecutionContext<'_>,
     output: &mut BytesMut,
-    pending_values: &mut Vec<PendingV2Value>,
 ) -> io::Result<bool>
 where
     E: KvEngine,
@@ -1587,7 +1512,7 @@ where
         )
         .await
         {
-            Some(Ok(Some(value))) => append_v2_value_response(output, pending_values, value),
+            Some(Ok(Some(value))) => append_v2_value_response(output, value.as_ref()),
             Some(Ok(None)) => append_v2_empty_response(output, V2Status::NotFound),
             Some(Err(error)) => return append_engine_error(output, &error),
             None => return append_timeout_error(output),
@@ -1670,17 +1595,10 @@ where
     encoded.map(|_| false).map_err(io::Error::other)
 }
 
-fn append_v2_value_response(
-    output: &mut BytesMut,
-    pending_values: &mut Vec<PendingV2Value>,
-    value: EngineValue,
-) -> KvResult<usize> {
-    let value_len = value.as_ref().len();
+fn append_v2_value_response(output: &mut BytesMut, value: &[u8]) -> KvResult<usize> {
+    let value_len = value.len();
     append_v2_response_header(output, V2Status::Value, value_len)?;
-    pending_values.push(PendingV2Value {
-        insert_at: output.len(),
-        value,
-    });
+    output.extend_from_slice(value);
     Ok(V2_RESPONSE_HEADER_BYTES + value_len)
 }
 
@@ -1785,7 +1703,6 @@ mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
     use std::future;
     use std::io;
-    use std::io::IoSlice;
     #[cfg(unix)]
     use std::os::fd::AsRawFd;
     use std::pin::Pin;
@@ -1813,10 +1730,9 @@ mod tests {
         engine_operation_index, flush_v2_batch, handle_connection, observe_connection_result,
         observe_optional_connection_result, record_trace_id, report_connection_cancelled,
         report_connection_drain_timeout, report_connection_rejected, report_idle_timeout,
-        report_invalid_protocol, request_span, run_connection_after_setup, write_all_v2_vectored,
+        report_invalid_protocol, request_span, run_connection_after_setup,
     };
     use crate::application::dashmap_engine::DashMapEngine;
-    use crate::application::engine::EngineValue;
     use crate::application::use_cases::KvUseCase;
     use crate::domain::entities::storage::StorageClass;
     use crate::domain::services::{DefaultStoragePolicy, StoragePolicy};
@@ -2248,12 +2164,12 @@ mod tests {
         }
     }
 
-    struct PartialVectoredWriter {
+    struct PartialWriter {
         output: Vec<u8>,
         max_bytes_per_write: usize,
     }
 
-    impl AsyncWrite for PartialVectoredWriter {
+    impl AsyncWrite for PartialWriter {
         fn poll_write(
             mut self: Pin<&mut Self>,
             _cx: &mut Context<'_>,
@@ -2262,29 +2178,6 @@ mod tests {
             let written = buffer.len().min(self.max_bytes_per_write);
             self.output.extend_from_slice(&buffer[..written]);
             Poll::Ready(Ok(written))
-        }
-
-        fn poll_write_vectored(
-            mut self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            buffers: &[IoSlice<'_>],
-        ) -> Poll<io::Result<usize>> {
-            let mut remaining = self.max_bytes_per_write;
-            let mut written = 0usize;
-            for buffer in buffers {
-                if remaining == 0 {
-                    break;
-                }
-                let count = buffer.len().min(remaining);
-                self.output.extend_from_slice(&buffer[..count]);
-                written += count;
-                remaining -= count;
-            }
-            Poll::Ready(Ok(written))
-        }
-
-        fn is_write_vectored(&self) -> bool {
-            true
         }
 
         fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -2297,54 +2190,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_v2_vectored_get_batch_preserves_order_across_partial_writes()
+    async fn native_v2_contiguous_get_batch_preserves_order_across_partial_writes()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut headers = BytesMut::new();
-        let mut pending_values = Vec::new();
-        append_v2_value_response(
-            &mut headers,
-            &mut pending_values,
-            EngineValue::from(Bytes::from_static(b"one")),
-        )?;
-        append_v2_empty_response(&mut headers, V2Status::NotFound)?;
-        append_v2_value_response(
-            &mut headers,
-            &mut pending_values,
-            EngineValue::from(Bytes::from_static(b"two")),
-        )?;
+        let mut batch = BytesMut::new();
+        append_v2_value_response(&mut batch, b"one")?;
+        append_v2_empty_response(&mut batch, V2Status::NotFound)?;
+        append_v2_value_response(&mut batch, b"two")?;
 
         let mut expected = BytesMut::new();
         append_v2_response(&mut expected, V2Status::Value, b"one")?;
         append_v2_empty_response(&mut expected, V2Status::NotFound)?;
         append_v2_response(&mut expected, V2Status::Value, b"two")?;
 
-        let mut writer = PartialVectoredWriter {
+        let mut writer = PartialWriter {
             output: Vec::new(),
             max_bytes_per_write: 2,
         };
-        write_all_v2_vectored(&mut writer, &headers, &pending_values).await?;
+        writer.write_all(&batch).await?;
         assert_eq!(writer.output, expected);
         Ok(())
     }
 
     #[tokio::test]
-    async fn native_v2_vectored_write_zero_fails_closed() -> Result<(), Box<dyn std::error::Error>>
+    async fn native_v2_contiguous_write_zero_fails_closed() -> Result<(), Box<dyn std::error::Error>>
     {
-        let mut headers = BytesMut::new();
-        let mut pending_values = Vec::new();
-        append_v2_value_response(
-            &mut headers,
-            &mut pending_values,
-            EngineValue::from(Bytes::from_static(b"value")),
-        )?;
-        let mut writer = PartialVectoredWriter {
+        let mut batch = BytesMut::new();
+        append_v2_value_response(&mut batch, b"value")?;
+        let mut writer = PartialWriter {
             output: Vec::new(),
             max_bytes_per_write: 0,
         };
 
-        let error = write_all_v2_vectored(&mut writer, &headers, &pending_values)
+        let error = writer
+            .write_all(&batch)
             .await
-            .expect_err("zero-byte vectored writes must fail");
+            .expect_err("zero-byte contiguous writes must fail");
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
         Ok(())
     }
@@ -2403,13 +2283,11 @@ mod tests {
         };
         let mut transport = MalformedReadBrokenWrite::new(&[]);
         let mut write_buffer = BytesMut::new();
-        let mut pending_values = Vec::new();
         let mut observations = EnabledRequestObservations::default();
 
         flush_v2_batch(
             &mut transport,
             &mut write_buffer,
-            &mut pending_values,
             &mut observations,
             V2BatchSummary {
                 operations: 0,
@@ -2432,7 +2310,6 @@ mod tests {
         let error = flush_v2_batch(
             &mut transport,
             &mut write_buffer,
-            &mut pending_values,
             &mut observations,
             V2BatchSummary {
                 operations: 1,
@@ -2750,12 +2627,10 @@ mod tests {
             trace_sequence: None,
         };
         let mut output = BytesMut::from(&b"success"[..]);
-        let mut pending_values = Vec::new();
         let mut observations = EnabledRequestObservations::default();
         flush_v2_batch(
             &mut tokio::io::sink(),
             &mut output,
-            &mut pending_values,
             &mut observations,
             V2BatchSummary {
                 operations: 1,
@@ -2772,7 +2647,6 @@ mod tests {
             flush_v2_batch(
                 &mut MalformedReadBrokenWrite::new(&[]),
                 &mut output,
-                &mut pending_values,
                 &mut observations,
                 V2BatchSummary {
                     operations: 1,
@@ -2789,7 +2663,6 @@ mod tests {
             flush_v2_batch(
                 &mut PendingWrite,
                 &mut output,
-                &mut pending_values,
                 &mut observations,
                 V2BatchSummary {
                     operations: 1,

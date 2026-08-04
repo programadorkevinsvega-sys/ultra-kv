@@ -6,8 +6,8 @@ use crate::shared::atomic::AlignedAtomicU64;
 use crate::shared::capacity::estimated_cache_entry_bytes;
 use crate::shared::packed_hot_value::{PackedHotKey, PackedHotValue};
 
-pub(super) enum HotLookup {
-    Hit(PackedHotValue),
+pub(super) enum HotLookup<T = PackedHotValue> {
+    Hit(T),
     Expired(PackedHotValue),
     Miss,
 }
@@ -30,8 +30,8 @@ pub(super) struct DashMapHotStore {
 
 impl DashMapHotStore {
     pub(super) fn new() -> Self {
-        // DashMap defaults to four shards per CPU. Matching the available CPU
-        // count avoids allocator class inflation in its per-shard raw tables.
+        // Four shards per available CPU reduces read-lock cache-line
+        // contention while keeping the shard array bounded by the CPU budget.
         let shard_amount =
             hot_shard_amount(std::thread::available_parallelism().map_or(1, usize::from));
         Self {
@@ -46,15 +46,27 @@ impl DashMapHotStore {
     }
 
     pub(super) fn lookup(&self, key: &[u8], now_ms: impl FnOnce() -> u64) -> HotLookup {
-        let Some(entry) = self.records.0.get(key) else {
-            return HotLookup::Miss;
-        };
-        let record = &entry.key().0;
-        if record.has_ttl() && record.is_expired(now_ms()) {
-            HotLookup::Expired(record.clone())
-        } else {
-            HotLookup::Hit(record.clone())
-        }
+        self.lookup_with(key, now_ms, PackedHotValue::clone)
+    }
+
+    #[inline(always)]
+    pub(super) fn lookup_with<R>(
+        &self,
+        key: &[u8],
+        now_ms: impl FnOnce() -> u64,
+        project: impl FnOnce(&PackedHotValue) -> R,
+    ) -> HotLookup<R> {
+        self.records
+            .0
+            .view(key, |stored, ()| {
+                let record = &stored.0;
+                if record.has_ttl() && record.is_expired(now_ms()) {
+                    HotLookup::Expired(record.clone())
+                } else {
+                    HotLookup::Hit(project(record))
+                }
+            })
+            .unwrap_or(HotLookup::Miss)
     }
 
     pub(super) fn try_set(
@@ -182,7 +194,8 @@ impl DashMapHotStore {
 
 fn hot_shard_amount(parallelism: usize) -> usize {
     parallelism
-        .max(2)
+        .max(1)
+        .saturating_mul(4)
         .checked_next_power_of_two()
         .unwrap_or(1usize << (usize::BITS - 1))
 }
@@ -228,13 +241,13 @@ mod tests {
     }
 
     #[test]
-    fn shard_amount_tracks_available_parallelism_without_dashmap_over_sharding() {
-        assert_eq!(hot_shard_amount(0), 2);
-        assert_eq!(hot_shard_amount(1), 2);
-        assert_eq!(hot_shard_amount(2), 2);
-        assert_eq!(hot_shard_amount(3), 4);
-        assert_eq!(hot_shard_amount(8), 8);
-        assert_eq!(hot_shard_amount(9), 16);
+    fn shard_amount_tracks_dashmap_read_concurrency_per_available_cpu() {
+        assert_eq!(hot_shard_amount(0), 4);
+        assert_eq!(hot_shard_amount(1), 4);
+        assert_eq!(hot_shard_amount(2), 8);
+        assert_eq!(hot_shard_amount(3), 16);
+        assert_eq!(hot_shard_amount(8), 32);
+        assert_eq!(hot_shard_amount(9), 64);
         assert_eq!(hot_shard_amount(usize::MAX), 1usize << (usize::BITS - 1));
     }
 
@@ -302,6 +315,16 @@ mod tests {
             HotLookup::Hit(_)
         ));
         assert_eq!(clock_calls.get(), 0);
+
+        let HotLookup::Hit((value, references)) = store.lookup_with(
+            b"no-ttl",
+            || panic!("non-TTL borrowed lookup must not read the clock"),
+            |record| (record.value().to_vec(), record.reference_count_for_test()),
+        ) else {
+            panic!("borrowed lookup must hit");
+        };
+        assert_eq!(value, b"value");
+        assert_eq!(references, 1);
 
         assert!(!set_unbounded(&store, b"ttl", b"value", Some(20)));
         assert!(matches!(
