@@ -116,15 +116,10 @@ mod tests {
         assert!(SmokeConfig::from_args(["a", "b", "c"].into_iter().map(str::to_string)).is_err());
 
         let mut response = BytesMut::new();
-        let terminal = append_scripted_response(
-            ScriptMode::Success,
-            0,
-            1,
-            ScriptRequest::Stats,
-            &mut response,
-        )
-        .expect("synthetic response");
-        assert_eq!(response[8], V2Status::Error as u8);
+        let terminal =
+            append_scripted_response(ScriptMode::Success, 0, ScriptRequest::Stats, &mut response)
+                .expect("synthetic response");
+        assert_eq!(response[0], V2Status::Error as u8);
         assert!(terminal);
     }
 
@@ -213,13 +208,7 @@ mod tests {
                 stream.read_exact(&mut payload).await?;
                 let request = decode_script_request(header.opcode, &payload)?;
                 let mut response = BytesMut::new();
-                let terminal = append_scripted_response(
-                    mode,
-                    stage,
-                    header.request_id,
-                    request,
-                    &mut response,
-                )?;
+                let terminal = append_scripted_response(mode, stage, request, &mut response)?;
                 stream.write_all(&response).await?;
                 if terminal {
                     break;
@@ -254,7 +243,6 @@ mod tests {
     fn append_scripted_response(
         mode: ScriptMode,
         stage: usize,
-        request_id: u64,
         request: ScriptRequest<'_>,
         output: &mut BytesMut,
     ) -> KvResult<bool> {
@@ -270,7 +258,6 @@ mod tests {
         if matches!(mode, ScriptMode::FailAt(failing_stage) if stage == failing_stage) {
             append_v2_error_response(
                 output,
-                request_id,
                 &KvError::RemoteEngine {
                     code: EngineErrorCode::ENGINE_UNAVAILABLE.as_u16(),
                     message: format!("injected telemetry smoke failure at stage {stage}"),
@@ -280,7 +267,7 @@ mod tests {
         }
         match (stage, request) {
             (0, ScriptRequest::Ping) => {
-                append_v2_empty_response(output, request_id, V2Status::Ok)?;
+                append_v2_empty_response(output, V2Status::Ok)?;
                 Ok(false)
             }
             (
@@ -291,7 +278,7 @@ mod tests {
                     ttl_ms: None,
                 },
             ) if key == expected_key.as_bytes() && value == PRIVATE_VALUE => {
-                append_v2_empty_response(output, request_id, V2Status::Ok)?;
+                append_v2_empty_response(output, V2Status::Ok)?;
                 Ok(false)
             }
             (2, ScriptRequest::Get(key)) if key == expected_key.as_bytes() => {
@@ -301,11 +288,11 @@ mod tests {
                         PRIVATE_VALUE
                     }
                 };
-                append_v2_response(output, request_id, V2Status::Value, value)?;
+                append_v2_response(output, V2Status::Value, value)?;
                 Ok(matches!(mode, ScriptMode::UnexpectedGet))
             }
             (3, ScriptRequest::Stats) => {
-                append_v2_stats_response(output, request_id, 1, 0, 1)?;
+                append_v2_stats_response(output, 1, 0, 1)?;
                 Ok(false)
             }
             (4, ScriptRequest::Del(key)) if key == expected_key.as_bytes() => {
@@ -314,13 +301,12 @@ mod tests {
                 } else {
                     V2Status::True
                 };
-                append_v2_empty_response(output, request_id, status)?;
+                append_v2_empty_response(output, status)?;
                 Ok(true)
             }
             _ => {
                 append_v2_error_response(
                     output,
-                    request_id,
                     &KvError::RemoteEngine {
                         code: EngineErrorCode::INVALID_REQUEST.as_u16(),
                         message: "unexpected synthetic request sequence".to_string(),

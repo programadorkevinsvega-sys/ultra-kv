@@ -81,7 +81,7 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
         let (mut stream, _) = listener.accept().await.expect("accept targeted client");
         let mut response_frame = BytesMut::new();
 
-        for expected_request_id in 1_u64..=7 {
+        for _ in 0..7 {
             let mut header_bytes = [0_u8; V2_DIRECT_REQUEST_HEADER_BYTES];
             stream
                 .read_exact(&mut header_bytes)
@@ -91,7 +91,6 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
                 .expect("decode targeted request header")
                 .expect("complete targeted request header");
             assert_eq!(header.target, None);
-            assert_eq!(header.request_id, expected_request_id);
             let mut payload = vec![0_u8; header.payload_len];
             stream
                 .read_exact(&mut payload)
@@ -102,63 +101,41 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
             match header.opcode {
                 V2Opcode::Ping => {
                     assert!(payload.is_empty());
-                    append_v2_empty_response(
-                        &mut response_frame,
-                        expected_request_id,
-                        V2Status::Ok,
-                    )
-                    .expect("encode PING response");
+                    append_v2_empty_response(&mut response_frame, V2Status::Ok)
+                        .expect("encode PING response");
                 }
                 V2Opcode::Set => {
                     let set = parse_v2_set_payload(&payload).expect("decode SET payload");
                     assert_eq!(set.key, b"key");
                     assert_eq!(set.value, b"value");
                     assert_eq!(set.ttl_ms, Some(42));
-                    append_v2_empty_response(
-                        &mut response_frame,
-                        expected_request_id,
-                        V2Status::Ok,
-                    )
-                    .expect("encode SET response");
+                    append_v2_empty_response(&mut response_frame, V2Status::Ok)
+                        .expect("encode SET response");
                 }
                 V2Opcode::Get => {
                     assert_eq!(payload, b"key");
-                    append_v2_response(
-                        &mut response_frame,
-                        expected_request_id,
-                        V2Status::Value,
-                        b"value",
-                    )
-                    .expect("encode GET response");
+                    append_v2_response(&mut response_frame, V2Status::Value, b"value")
+                        .expect("encode GET response");
                 }
                 V2Opcode::Del => {
                     assert_eq!(payload, b"key");
-                    append_v2_empty_response(
-                        &mut response_frame,
-                        expected_request_id,
-                        V2Status::True,
-                    )
-                    .expect("encode DEL response");
+                    append_v2_empty_response(&mut response_frame, V2Status::True)
+                        .expect("encode DEL response");
                 }
                 V2Opcode::Exists => {
                     assert_eq!(payload, b"key");
-                    append_v2_empty_response(
-                        &mut response_frame,
-                        expected_request_id,
-                        V2Status::False,
-                    )
-                    .expect("encode EXISTS response");
+                    append_v2_empty_response(&mut response_frame, V2Status::False)
+                        .expect("encode EXISTS response");
                 }
                 V2Opcode::Stats => {
                     assert!(payload.is_empty());
-                    append_v2_stats_response(&mut response_frame, expected_request_id, 1, 2, 3)
+                    append_v2_stats_response(&mut response_frame, 1, 2, 3)
                         .expect("encode STATS response");
                 }
                 V2Opcode::DetailedStats => {
                     assert!(payload.is_empty());
                     append_v2_detailed_stats_response(
                         &mut response_frame,
-                        expected_request_id,
                         &DetailedEngineStats {
                             hits: 4,
                             items: 5,

@@ -16,19 +16,23 @@ request/response hot path. It also removes the application CRC: TCP provides
 transport integrity and retransmission, while TLS remains the future boundary
 for authenticated Internet transport.
 
-Direct engine endpoints use this 13-byte request header:
+Direct engine endpoints use this 5-byte request header:
 
 ```text
-opcode:u8 | request_id:u64-le | payload_length:u32-le | payload
+opcode:u8 | payload_length:u32-le | payload
 ```
 
-The unified gateway uses a 14-byte request header by prepending
+The unified gateway uses a 6-byte request header by prepending
 `target:u8`. Direct HOT, Shared-Nothing, WARM, COLD and PERSISTENT endpoints do
 not transmit a redundant target. Responses use:
 
 ```text
-request_id:u64-le | status:u8 | payload_length:u32-le | payload
+status:u8 | payload_length:u32-le | payload
 ```
+
+Responses are correlated by their strict request order on each persistent
+connection. V2 does not support out-of-order responses, so a per-frame request
+identifier adds bytes and parsing work without adding a usable capability.
 
 Opcodes are stable and directly matched: `GET=0x01`, `SET=0x02`, `DEL=0x03`,
 `EXISTS=0x04`, `PING=0x05`, `STATS=0x06`, and `DETAILED_STATS=0x07`. GET, DEL
@@ -40,10 +44,20 @@ static `KvEngine` operation directly. It does not create `EngineRequest` or
 `EngineResponse` values.
 
 V2 connections are persistent and ordered. The SDK may queue a bounded number
-of frames before one write; the server drains only complete frames already
-readable, executes them in request order, accumulates responses, and flushes at
+of frames before one write. The server decodes each available header once,
+walks complete frames with one cursor, advances the read buffer once per batch,
+and checks the processing deadline every 32 operations. GET responses retain
+their `EngineValue` and use vectored writes for header/value scatter-gather,
+avoiding a payload copy into the connection output buffer. A batch flushes at
 the first operations, bytes, processing-time, or `WouldBlock` boundary. Limits
 are operator-controlled and capped by protocol constants.
+
+The targeted HOT endpoint uses the synchronous `get_immediate` capability,
+`foldhash::fast::RandomState` inside its DashMap, and one Linux `SO_REUSEPORT`
+listener per configured Tokio worker. Listener instances retain one global
+connection limit and one shutdown boundary. V2 has no production consumers at
+this stage, so this wire change amends V2 in place instead of preserving an
+experimental 13-byte compatibility format or creating another version.
 
 ## Consequences
 
@@ -51,7 +65,7 @@ V2 removes magic, version, flags, CRC, Wincode, the outer length frame and
 generic request/response DTO allocation from the active engine path. The
 configured endpoint is the version contract; v1 and v2 are not autodetected on
 one socket. It does not provide out-of-order multiplexing, authentication, TLS,
-version negotiation or Internet safety; those remain Fase 5.1 work. Benchmark
+version negotiation, request multiplexing or Internet safety; those remain Fase 5.1 work. Benchmark
 pipeline depth must be identical for v2 and RESP competitors, and batch latency
 must not be presented as isolated request latency.
 

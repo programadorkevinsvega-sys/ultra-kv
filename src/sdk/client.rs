@@ -31,10 +31,8 @@ pub struct KvClient {
     stream: TcpStream,
     target: EngineTarget,
     request_mode: V2RequestMode,
-    next_request_id: u64,
     read_buffer: BytesMut,
     write_buffer: BytesMut,
-    pending_request_ids: Vec<u64>,
     usable: bool,
 }
 
@@ -105,10 +103,8 @@ impl KvClient {
             stream,
             target,
             request_mode,
-            next_request_id: 1,
             read_buffer: BytesMut::with_capacity(8 * 1024),
             write_buffer: BytesMut::with_capacity(8 * 1024),
-            pending_request_ids: Vec::new(),
             usable: true,
         })
     }
@@ -187,26 +183,16 @@ impl KvClient {
         }
 
         self.write_buffer.clear();
-        self.pending_request_ids.clear();
-        self.pending_request_ids.reserve(requests.len());
         for request in requests {
-            let request_id = take_request_id(&mut self.next_request_id)?;
-            append_request_frame(
-                &mut self.write_buffer,
-                self.request_mode,
-                request_id,
-                request.into(),
-            )?;
+            append_request_frame(&mut self.write_buffer, self.request_mode, request.into())?;
             if self.write_buffer.len() > V2_MAX_PIPELINE_BYTES {
                 let actual = self.write_buffer.len();
                 self.write_buffer.clear();
-                self.pending_request_ids.clear();
                 return Err(KvError::ProtocolPipelineTooLarge {
                     actual,
                     maximum: V2_MAX_PIPELINE_BYTES,
                 });
             }
-            self.pending_request_ids.push(request_id);
         }
 
         if let Err(error) = self.stream.write_all(&self.write_buffer).await {
@@ -215,17 +201,9 @@ impl KvClient {
         }
         self.write_buffer.clear();
         responses.reserve(requests.len());
-        self.pending_request_ids.reverse();
         for request in requests {
-            let Some(request_id) = self.pending_request_ids.pop() else {
-                self.mark_unusable();
-                responses.clear();
-                return Err(KvError::Protocol(
-                    "native v2 pipeline lost request correlation state",
-                ));
-            };
             match self
-                .receive_response(request_id, V2RequestRef::from(request).opcode())
+                .receive_response(V2RequestRef::from(request).opcode())
                 .await
             {
                 Ok(response) => responses.push(response),
@@ -236,7 +214,6 @@ impl KvClient {
                 }
             }
         }
-        self.pending_request_ids.clear();
         Ok(())
     }
 
@@ -250,34 +227,18 @@ impl KvClient {
     }
 
     async fn send_inner(&mut self, request: V2RequestRef<'_>) -> KvResult<EngineResponse> {
-        let request_id = take_request_id(&mut self.next_request_id)?;
         self.write_buffer.clear();
-        append_request_frame(
-            &mut self.write_buffer,
-            self.request_mode,
-            request_id,
-            request,
-        )?;
+        append_request_frame(&mut self.write_buffer, self.request_mode, request)?;
         self.stream.write_all(&self.write_buffer).await?;
         self.write_buffer.clear();
-        self.receive_response(request_id, request.opcode()).await
+        self.receive_response(request.opcode()).await
     }
 
-    async fn receive_response(
-        &mut self,
-        expected_request_id: u64,
-        opcode: V2Opcode,
-    ) -> KvResult<EngineResponse> {
+    async fn receive_response(&mut self, opcode: V2Opcode) -> KvResult<EngineResponse> {
         loop {
             if let Some(header) = try_decode_v2_response_header(&self.read_buffer)?
                 && header.frame_len <= self.read_buffer.len()
             {
-                if header.request_id != expected_request_id {
-                    return Err(KvError::ProtocolResponseRequestIdMismatch {
-                        expected: expected_request_id,
-                        actual: header.request_id,
-                    });
-                }
                 let frame = self.read_buffer.split_to(header.frame_len).freeze();
                 let payload = frame.slice(V2_RESPONSE_HEADER_BYTES..);
                 return decode_response(opcode, header.status, payload);
@@ -299,7 +260,6 @@ impl KvClient {
     fn mark_unusable(&mut self) {
         self.usable = false;
         self.write_buffer.clear();
-        self.pending_request_ids.clear();
     }
 }
 
@@ -315,29 +275,24 @@ fn connection_is_broken(error: &KvError) -> bool {
 fn append_request_frame(
     output: &mut BytesMut,
     mode: V2RequestMode,
-    request_id: u64,
     request: V2RequestRef<'_>,
 ) -> KvResult<()> {
     match request {
-        V2RequestRef::Ping => append_empty_request(output, mode, V2Opcode::Ping, request_id),
-        V2RequestRef::Get(key) => append_key_request(output, mode, V2Opcode::Get, request_id, key),
+        V2RequestRef::Ping => append_empty_request(output, mode, V2Opcode::Ping),
+        V2RequestRef::Get(key) => append_key_request(output, mode, V2Opcode::Get, key),
         V2RequestRef::Set { key, value, ttl_ms } => {
             let payload_len = V2_SET_PREFIX_BYTES
                 .checked_add(key.len())
                 .and_then(|len| len.checked_add(value.len()))
                 .ok_or(KvError::Protocol("native v2 SET payload length overflow"))?;
-            append_v2_request_header(output, mode, V2Opcode::Set, request_id, payload_len)?;
+            append_v2_request_header(output, mode, V2Opcode::Set, payload_len)?;
             append_v2_set_payload(output, key, value, ttl_ms)?;
             Ok(())
         }
-        V2RequestRef::Del(key) => append_key_request(output, mode, V2Opcode::Del, request_id, key),
-        V2RequestRef::Exists(key) => {
-            append_key_request(output, mode, V2Opcode::Exists, request_id, key)
-        }
-        V2RequestRef::Stats => append_empty_request(output, mode, V2Opcode::Stats, request_id),
-        V2RequestRef::DetailedStats => {
-            append_empty_request(output, mode, V2Opcode::DetailedStats, request_id)
-        }
+        V2RequestRef::Del(key) => append_key_request(output, mode, V2Opcode::Del, key),
+        V2RequestRef::Exists(key) => append_key_request(output, mode, V2Opcode::Exists, key),
+        V2RequestRef::Stats => append_empty_request(output, mode, V2Opcode::Stats),
+        V2RequestRef::DetailedStats => append_empty_request(output, mode, V2Opcode::DetailedStats),
     }
 }
 
@@ -345,19 +300,17 @@ fn append_empty_request(
     output: &mut BytesMut,
     mode: V2RequestMode,
     opcode: V2Opcode,
-    request_id: u64,
 ) -> KvResult<()> {
-    append_v2_request_header(output, mode, opcode, request_id, 0)
+    append_v2_request_header(output, mode, opcode, 0)
 }
 
 fn append_key_request(
     output: &mut BytesMut,
     mode: V2RequestMode,
     opcode: V2Opcode,
-    request_id: u64,
     key: &[u8],
 ) -> KvResult<()> {
-    append_v2_request_header(output, mode, opcode, request_id, key.len())?;
+    append_v2_request_header(output, mode, opcode, key.len())?;
     output.extend_from_slice(key);
     Ok(())
 }
@@ -402,15 +355,6 @@ fn decode_response(opcode: V2Opcode, status: V2Status, payload: Bytes) -> KvResu
             "unexpected native v2 response for operation",
         )),
     }
-}
-
-fn take_request_id(next_request_id: &mut u64) -> KvResult<u64> {
-    let request_id = *next_request_id;
-    if request_id == 0 {
-        return Err(KvError::ProtocolRequestIdExhausted);
-    }
-    *next_request_id = request_id.wrapping_add(1);
-    Ok(request_id)
 }
 
 fn parse_ping_response(response: EngineResponse) -> KvResult<()> {
@@ -496,7 +440,7 @@ mod tests {
     use super::{
         KvClient, V2RequestRef, append_request_frame, decode_response, parse_ack_response,
         parse_del_response, parse_detailed_stats_response, parse_exists_response,
-        parse_get_response, parse_ping_response, parse_stats_response, take_request_id,
+        parse_get_response, parse_ping_response, parse_stats_response,
     };
     use crate::infrastructure::protocol::{
         V2Opcode, V2RequestMode, V2Status, try_decode_v2_request_header,
@@ -545,7 +489,6 @@ mod tests {
         append_request_frame(
             &mut output,
             V2RequestMode::Direct,
-            7,
             V2RequestRef::from(&request),
         )
         .expect("GET");
@@ -555,18 +498,6 @@ mod tests {
         assert_eq!(header.target, None);
         assert_eq!(header.opcode, V2Opcode::Get);
         assert_eq!(&output[header.frame_len - 3..], b"key");
-    }
-
-    #[test]
-    fn request_id_sequence_uses_the_last_value_then_fails_closed() {
-        let mut next = 1;
-        assert_eq!(take_request_id(&mut next).expect("first ID"), 1);
-        next = u64::MAX;
-        assert_eq!(take_request_id(&mut next).expect("last ID"), u64::MAX);
-        assert!(matches!(
-            take_request_id(&mut next),
-            Err(KvError::ProtocolRequestIdExhausted)
-        ));
     }
 
     #[test]

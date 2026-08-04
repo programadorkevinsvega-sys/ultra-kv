@@ -706,7 +706,7 @@ mod tests {
     use crate::shared::engine_target::EngineTarget;
     use crate::shared::error::KvError;
 
-    async fn receive_ping(stream: &mut TcpStream, read_buffer: &mut BytesMut) -> io::Result<u64> {
+    async fn receive_ping(stream: &mut TcpStream, read_buffer: &mut BytesMut) -> io::Result<()> {
         loop {
             if let Some(header) = try_decode_v2_request_header(read_buffer, V2RequestMode::Direct)
                 .map_err(io::Error::other)?
@@ -719,7 +719,7 @@ mod tests {
                     return Err(io::Error::other("SDK test backend received wrong request"));
                 }
                 read_buffer.advance(header.frame_len);
-                return Ok(header.request_id);
+                return Ok(());
             }
             if stream.read_buf(read_buffer).await? == 0 {
                 return Err(io::Error::other("SDK test backend connection closed"));
@@ -727,9 +727,9 @@ mod tests {
         }
     }
 
-    async fn send_pong(stream: &mut TcpStream, request_id: u64) -> io::Result<()> {
+    async fn send_pong(stream: &mut TcpStream) -> io::Result<()> {
         let mut frame = BytesMut::new();
-        append_v2_empty_response(&mut frame, request_id, V2Status::Ok).map_err(io::Error::other)?;
+        append_v2_empty_response(&mut frame, V2Status::Ok).map_err(io::Error::other)?;
         stream.write_all(&frame).await
     }
 
@@ -741,8 +741,8 @@ mod tests {
         let backend = tokio::spawn(async move {
             let (mut stream, peer) = listener.accept().await?;
             let mut read_buffer = BytesMut::new();
-            let request_id = receive_ping(&mut stream, &mut read_buffer).await?;
-            send_pong(&mut stream, request_id).await.map_err(|error| {
+            receive_ping(&mut stream, &mut read_buffer).await?;
+            send_pong(&mut stream).await.map_err(|error| {
                 io::Error::other(format!("SDK saturation backend {peer} failed: {error}"))
             })
         });
@@ -780,8 +780,8 @@ mod tests {
 
             let (mut second, _) = listener.accept().await?;
             read_buffer.clear();
-            let request_id = receive_ping(&mut second, &mut read_buffer).await?;
-            send_pong(&mut second, request_id).await
+            receive_ping(&mut second, &mut read_buffer).await?;
+            send_pong(&mut second).await
         });
         let pool = EngineClientPool::connect_single(
             &endpoint,

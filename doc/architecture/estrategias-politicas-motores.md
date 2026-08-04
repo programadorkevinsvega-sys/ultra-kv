@@ -90,9 +90,11 @@ paralelismo lógico disponible, con mínimo dos. Esto evita el multiplicador
 predeterminado de cuatro shards por CPU de DashMap y el redondeo de cada tabla
 interna a clases de asignación sobredimensionadas.
 
-El transporte Native v2 drena únicamente frames ya disponibles y acumula respuestas
-en orden hasta el primer límite de operaciones, bytes, tiempo o `WouldBlock`.
-Entonces realiza un solo `flush`; no existe una ruta de compatibilidad paralela.
+El transporte Native v2 decodifica cada header una vez, recorre los frames con
+un cursor y avanza el buffer una vez por lote. Acumula respuestas en orden hasta
+el primer límite de operaciones, bytes, tiempo o `WouldBlock`. GET retiene el
+`EngineValue` y usa escritura vectorizada para no copiar el payload al buffer de
+salida. Entonces realiza un solo `flush`; no existe una ruta de compatibilidad paralela.
 HOT conserva DashMap compartido y no usa `LocalSet`: convertir sus conexiones
 en owner-thread duplicaría la topología que ya ofrece Shared-Nothing.
 
@@ -109,7 +111,7 @@ motores.
 ### Contrato común
 
 `KvEngine` define la semántica interna estática. Native v2 usa opcodes fijos,
-`request_id` y payloads binarios directos; no usa Wincode, CRC ni construye
+correlación ordenada por conexión y payloads binarios directos; no usa Wincode, CRC ni construye
 `EngineRequest`/`EngineResponse` en el hot path. GET, DEL y EXISTS entregan al
 motor slices prestados del buffer de conexión. SET separa `key` y `value` como
 slices prestados después de leer su prefijo fijo. Los endpoints directos

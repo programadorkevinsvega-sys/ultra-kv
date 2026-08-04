@@ -14,33 +14,27 @@ const V2_ERROR_CODE_BYTES: usize = 2;
 
 pub fn append_v2_response(
     output: &mut BytesMut,
-    request_id: u64,
     status: V2Status,
     payload: &[u8],
 ) -> KvResult<usize> {
     let start = output.len();
-    append_v2_response_header(output, request_id, status, payload.len())?;
+    append_v2_response_header(output, status, payload.len())?;
     output.extend_from_slice(payload);
     Ok(output.len() - start)
 }
 
-pub fn append_v2_empty_response(
-    output: &mut BytesMut,
-    request_id: u64,
-    status: V2Status,
-) -> KvResult<usize> {
-    append_v2_response(output, request_id, status, &[])
+pub fn append_v2_empty_response(output: &mut BytesMut, status: V2Status) -> KvResult<usize> {
+    append_v2_response(output, status, &[])
 }
 
 pub fn append_v2_stats_response(
     output: &mut BytesMut,
-    request_id: u64,
     hits: u64,
     misses: u64,
     items: usize,
 ) -> KvResult<usize> {
     let start = output.len();
-    append_v2_response_header(output, request_id, V2Status::Stats, V2_STATS_PAYLOAD_BYTES)?;
+    append_v2_response_header(output, V2Status::Stats, V2_STATS_PAYLOAD_BYTES)?;
     output.put_u64_le(hits);
     output.put_u64_le(misses);
     output.put_u64_le(items as u64);
@@ -61,13 +55,11 @@ pub fn decode_v2_stats_payload(payload: &[u8]) -> KvResult<(u64, u64, usize)> {
 
 pub fn append_v2_detailed_stats_response(
     output: &mut BytesMut,
-    request_id: u64,
     stats: &DetailedEngineStats,
 ) -> KvResult<usize> {
     let start = output.len();
     append_v2_response_header(
         output,
-        request_id,
         V2Status::DetailedStats,
         V2_DETAILED_STATS_PAYLOAD_BYTES,
     )?;
@@ -125,17 +117,13 @@ pub fn decode_v2_detailed_stats_payload(payload: &[u8]) -> KvResult<DetailedEngi
     })
 }
 
-pub fn append_v2_error_response(
-    output: &mut BytesMut,
-    request_id: u64,
-    error: &KvError,
-) -> KvResult<usize> {
+pub fn append_v2_error_response(output: &mut BytesMut, error: &KvError) -> KvResult<usize> {
     let (code, message) = engine_error_parts(error);
     let payload_len = V2_ERROR_CODE_BYTES
         .checked_add(message.len())
         .ok_or(KvError::Protocol("native v2 error payload length overflow"))?;
     let start = output.len();
-    append_v2_response_header(output, request_id, V2Status::Error, payload_len)?;
+    append_v2_response_header(output, V2Status::Error, payload_len)?;
     output.put_u16_le(code.as_u16());
     output.extend_from_slice(message.as_bytes());
     Ok(output.len() - start)
@@ -268,7 +256,7 @@ mod tests {
     #[test]
     fn stats_and_detailed_stats_use_fixed_binary_payloads() {
         let mut output = BytesMut::new();
-        append_v2_stats_response(&mut output, 1, 2, 3, 4).expect("stats response");
+        append_v2_stats_response(&mut output, 2, 3, 4).expect("stats response");
         let header = try_decode_v2_response_header(&output)
             .expect("stats header")
             .expect("complete stats header");
@@ -287,7 +275,7 @@ mod tests {
             items: 32,
             ..DetailedEngineStats::default()
         };
-        append_v2_detailed_stats_response(&mut output, 2, &stats).expect("detailed response");
+        append_v2_detailed_stats_response(&mut output, &stats).expect("detailed response");
         assert_eq!(
             output.len(),
             V2_RESPONSE_HEADER_BYTES + V2_DETAILED_STATS_PAYLOAD_BYTES
@@ -302,7 +290,7 @@ mod tests {
     #[test]
     fn error_payload_preserves_stable_code_and_message() {
         let mut output = BytesMut::new();
-        append_v2_error_response(&mut output, 1, &KvError::Closed).expect("error response");
+        append_v2_error_response(&mut output, &KvError::Closed).expect("error response");
         assert!(matches!(
             decode_v2_error_payload(&output[V2_RESPONSE_HEADER_BYTES..]),
             Ok(KvError::RemoteEngine { code: 2, ref message }) if message == "engine is unavailable"
@@ -315,7 +303,6 @@ mod tests {
         output.clear();
         append_v2_error_response(
             &mut output,
-            2,
             &KvError::Protocol("malformed operation payload"),
         )
         .expect("protocol error response");

@@ -215,7 +215,6 @@ fn protocol_v2_borrowed_routing_has_zero_allocations_after_warmup() {
         &mut frame,
         V2RequestMode::Direct,
         V2Opcode::Get,
-        1,
         b"borrowed-routing-payload".len(),
     )
     .expect("encode protocol v2 frame");
@@ -236,7 +235,7 @@ fn protocol_v2_borrowed_routing_has_zero_allocations_after_warmup() {
             .expect("complete header");
         black_box(header.target);
         black_box(header.opcode);
-        black_box(header.request_id);
+        black_box(header.payload_len);
         black_box(&frame[header.frame_len - header.payload_len..header.frame_len]);
     }
 

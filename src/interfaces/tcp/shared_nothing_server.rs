@@ -621,6 +621,7 @@ where
     stream.set_nodelay(true)?;
     let mut read_buffer = BytesMut::with_capacity(8 * 1024);
     let mut write_buffer = BytesMut::with_capacity(8 * 1024);
+    let mut request_sequence = 1_u64;
 
     loop {
         let Some(header) = read_shared_v2_frame(
@@ -644,11 +645,12 @@ where
             config,
             otel.as_ref(),
             header.opcode,
-            header.request_id,
+            request_sequence,
             payload,
             &mut write_buffer,
         )
         .await?;
+        request_sequence = request_sequence.wrapping_add(1).max(1);
         read_buffer.advance(header.frame_len);
         let write_result = timeout(config.io_timeout, stream.write_all(&write_buffer))
             .await
@@ -739,7 +741,6 @@ where
             &mut *state.borrow_mut(),
             opcode,
             payload,
-            request_id,
             output,
             config.shard,
             config.shard_count,
@@ -767,7 +768,6 @@ fn execute_shared_v2_request(
     engine: &mut impl LocalRamEngine,
     opcode: V2Opcode,
     payload: &[u8],
-    request_id: u64,
     output: &mut BytesMut,
     shard: usize,
     shard_count: usize,
@@ -775,7 +775,7 @@ fn execute_shared_v2_request(
     let set = if opcode == V2Opcode::Set {
         match parse_v2_set_payload(payload) {
             Ok(set) => Some(set),
-            Err(error) => return append_shared_engine_error(output, request_id, &error),
+            Err(error) => return append_shared_engine_error(output, &error),
         }
     } else {
         None
@@ -789,7 +789,6 @@ fn execute_shared_v2_request(
             } else {
                 return append_shared_engine_error(
                     output,
-                    request_id,
                     &KvError::Protocol("native v2 operation requires an empty payload"),
                 );
             }
@@ -800,68 +799,59 @@ fn execute_shared_v2_request(
     {
         append_v2_error_response(
             output,
-            request_id,
             &KvError::InvalidRequest("key does not belong to this shared-nothing shard"),
         )?;
         return Ok(true);
     }
     let encoded = match opcode {
-        V2Opcode::Ping => append_v2_empty_response(output, request_id, V2Status::Ok),
+        V2Opcode::Ping => append_v2_empty_response(output, V2Status::Ok),
         V2Opcode::Get => match engine.get(payload, now_ms()) {
-            Ok(Some(value)) => append_v2_response(output, request_id, V2Status::Value, &value),
-            Ok(None) => append_v2_empty_response(output, request_id, V2Status::NotFound),
-            Err(error) => return append_shared_engine_error(output, request_id, &error),
+            Ok(Some(value)) => append_v2_response(output, V2Status::Value, &value),
+            Ok(None) => append_v2_empty_response(output, V2Status::NotFound),
+            Err(error) => return append_shared_engine_error(output, &error),
         },
         V2Opcode::Set => {
             let set = set.ok_or(KvError::Protocol("native v2 SET payload was not decoded"))?;
             match engine.set(set.key, set.value, set.ttl_ms, StorageClass::Hot, now_ms()) {
-                Ok(()) => append_v2_empty_response(output, request_id, V2Status::Ok),
-                Err(error) => return append_shared_engine_error(output, request_id, &error),
+                Ok(()) => append_v2_empty_response(output, V2Status::Ok),
+                Err(error) => return append_shared_engine_error(output, &error),
             }
         }
         V2Opcode::Del => match engine.delete(payload, now_ms()) {
             Ok(existed) => append_v2_empty_response(
                 output,
-                request_id,
                 if existed {
                     V2Status::True
                 } else {
                     V2Status::False
                 },
             ),
-            Err(error) => return append_shared_engine_error(output, request_id, &error),
+            Err(error) => return append_shared_engine_error(output, &error),
         },
         V2Opcode::Exists => match engine.set_policy(payload, StorageClass::Hot, now_ms()) {
             Ok(exists) => append_v2_empty_response(
                 output,
-                request_id,
                 if exists {
                     V2Status::True
                 } else {
                     V2Status::False
                 },
             ),
-            Err(error) => return append_shared_engine_error(output, request_id, &error),
+            Err(error) => return append_shared_engine_error(output, &error),
         },
         V2Opcode::Stats => {
             let stats = engine.stats(now_ms());
-            append_v2_stats_response(output, request_id, stats.hits, stats.misses, stats.items)
+            append_v2_stats_response(output, stats.hits, stats.misses, stats.items)
         }
-        V2Opcode::DetailedStats => append_v2_detailed_stats_response(
-            output,
-            request_id,
-            &detailed_stats(engine.stats(now_ms())),
-        ),
+        V2Opcode::DetailedStats => {
+            append_v2_detailed_stats_response(output, &detailed_stats(engine.stats(now_ms())))
+        }
     };
     encoded.map(|_| false)
 }
 
-fn append_shared_engine_error(
-    output: &mut BytesMut,
-    request_id: u64,
-    error: &KvError,
-) -> KvResult<bool> {
-    append_v2_error_response(output, request_id, error).map(|_| true)
+fn append_shared_engine_error(output: &mut BytesMut, error: &KvError) -> KvResult<bool> {
+    append_v2_error_response(output, error).map(|_| true)
 }
 
 fn v2_operation_index(opcode: V2Opcode) -> usize {

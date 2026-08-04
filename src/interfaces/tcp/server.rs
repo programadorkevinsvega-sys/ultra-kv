@@ -1,6 +1,6 @@
 use std::array;
 use std::future::Future;
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
@@ -13,6 +13,8 @@ use futures_util::FutureExt;
 use opentelemetry::metrics::{Counter, Histogram};
 use opentelemetry::trace::TraceContextExt;
 use opentelemetry::{KeyValue, global};
+#[cfg(target_os = "linux")]
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -22,18 +24,18 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, info, info_span, warn};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::application::engine::KvEngine;
+use crate::application::engine::{EngineValue, KvEngine};
 use crate::application::use_cases::EngineStats;
 use crate::domain::entities::storage::StorageClass;
 use crate::infrastructure::protocol::{
     MAX_PROTOCOL_FRAME_BYTES, V2_DIRECT_REQUEST_HEADER_BYTES, V2_MAX_PIPELINE_BYTES,
-    V2_MAX_PIPELINE_OPS, V2Opcode, V2RequestMode, V2Status, parse_v2_set_payload,
-    try_decode_v2_request_header,
+    V2_MAX_PIPELINE_OPS, V2_RESPONSE_HEADER_BYTES, V2Opcode, V2RequestHeader, V2RequestMode,
+    V2Status, append_v2_response_header, parse_v2_set_payload, try_decode_v2_request_header,
 };
 use crate::interfaces::dto::messages::DetailedEngineStats;
 use crate::interfaces::dto::v2_wire::{
     append_v2_detailed_stats_response, append_v2_empty_response, append_v2_error_response,
-    append_v2_response, append_v2_stats_response,
+    append_v2_stats_response,
 };
 use crate::shared::atomic::AlignedAtomicU64;
 use crate::shared::engine_target::EngineTarget;
@@ -43,6 +45,11 @@ use crate::shared::network::TCP_BUSY_POLL_MAX_MICROS;
 
 #[cfg(target_os = "linux")]
 const LINUX_BUSY_POLL_SYSCTL: &str = "/proc/sys/net/core/busy_poll";
+const V2_BATCH_TIME_CHECK_INTERVAL: usize = 32;
+#[cfg(unix)]
+const V2_MAX_WRITE_IO_SLICES: usize = 1_024;
+#[cfg(not(unix))]
+const V2_MAX_WRITE_IO_SLICES: usize = 64;
 
 pub const TCP_OPERATIONS: [&str; 8] = [
     "ping",
@@ -60,6 +67,7 @@ pub const TCP_REQUEST_DURATION_BUCKETS_SECONDS: [f64; 14] = [
 ];
 #[derive(Debug, Clone, Copy)]
 pub struct TcpServerConfig {
+    pub listener_count: usize,
     pub max_connections: usize,
     pub max_frame_bytes: usize,
     pub idle_timeout: Duration,
@@ -76,6 +84,7 @@ pub struct TcpServerConfig {
 impl Default for TcpServerConfig {
     fn default() -> Self {
         Self {
+            listener_count: 1,
             max_connections: 1_024,
             max_frame_bytes: MAX_PROTOCOL_FRAME_BYTES,
             idle_timeout: Duration::from_secs(30),
@@ -93,6 +102,12 @@ impl Default for TcpServerConfig {
 
 impl TcpServerConfig {
     pub fn validate(self) -> io::Result<Self> {
+        if self.listener_count == 0 || self.listener_count > 1_024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "listener_count must be between 1 and 1024",
+            ));
+        }
         if self.max_connections == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -518,11 +533,55 @@ impl TcpServerTelemetry {
 }
 
 pub struct TcpKvServer<E> {
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     engine: E,
     config: TcpServerConfig,
     target: EngineTarget,
     telemetry: TcpServerTelemetry,
+}
+
+async fn bind_tcp_listeners(addr: &str, listener_count: usize) -> io::Result<Vec<TcpListener>> {
+    if listener_count == 1 {
+        return Ok(vec![TcpListener::bind(addr).await?]);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let requested_addr = addr.parse::<SocketAddr>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SO_REUSEPORT endpoint must be a socket address",
+            )
+        })?;
+        let first = bind_reuse_port_listener(requested_addr)?;
+        let bound_addr = first.local_addr()?;
+        let mut listeners = Vec::with_capacity(listener_count);
+        listeners.push(first);
+        for _ in 1..listener_count {
+            listeners.push(bind_reuse_port_listener(bound_addr)?);
+        }
+        Ok(listeners)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = addr;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "multiple TCP listeners require Linux SO_REUSEPORT",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn bind_reuse_port_listener(addr: SocketAddr) -> io::Result<TcpListener> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_reuse_address(true)?;
+    socket.set_reuse_port(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    socket.listen(libc::SOMAXCONN)?;
+    TcpListener::from_std(socket.into())
 }
 
 impl<E> TcpKvServer<E>
@@ -542,8 +601,10 @@ where
         let config = config.validate()?;
         #[cfg(target_os = "linux")]
         validate_linux_busy_poll_host(config.busy_poll_duration)?;
-        let listener = TcpListener::bind(addr).await?;
-        configure_busy_poll(&listener, config.busy_poll_duration)?;
+        let listeners = bind_tcp_listeners(addr, config.listener_count).await?;
+        for listener in &listeners {
+            configure_busy_poll(listener, config.busy_poll_duration)?;
+        }
         let metrics = config
             .metrics_enabled
             .then(|| Arc::new(TcpServerMetrics::new()));
@@ -552,7 +613,7 @@ where
         let trace_sequence = (metrics.is_none() && config.external_telemetry_enabled)
             .then(|| Arc::new(AlignedAtomicU64::new(0)));
         Ok(Self {
-            listener,
+            listeners,
             engine,
             config,
             target,
@@ -583,73 +644,65 @@ where
         self,
         mut shutdown: Pin<&mut (dyn Future<Output = ()> + Send)>,
     ) -> io::Result<()> {
-        let local_addr = self.listener.local_addr().ok();
-        let semaphore = Arc::new(Semaphore::new(self.config.max_connections));
+        let Self {
+            listeners,
+            engine,
+            config,
+            target,
+            telemetry,
+        } = self;
+        let local_addr = listeners
+            .first()
+            .and_then(|listener| listener.local_addr().ok());
+        let semaphore = Arc::new(Semaphore::new(config.max_connections));
         let connection_shutdown = CancellationToken::new();
-        let mut connections = JoinSet::new();
-        let telemetry = self.telemetry.clone();
+        let mut acceptors = JoinSet::new();
 
         info!(
             ?local_addr,
-            max_connections = self.config.max_connections,
-            max_frame_bytes = self.config.max_frame_bytes,
-            metrics_enabled = self.config.metrics_enabled,
-            external_telemetry_enabled = self.config.external_telemetry_enabled,
-            busy_poll_micros = self.config.busy_poll_duration.as_micros(),
+            listener_count = config.listener_count,
+            max_connections = config.max_connections,
+            max_frame_bytes = config.max_frame_bytes,
+            metrics_enabled = config.metrics_enabled,
+            external_telemetry_enabled = config.external_telemetry_enabled,
+            busy_poll_micros = config.busy_poll_duration.as_micros(),
             protocol = "native_v2",
-            target = %self.target,
+            target = %target,
             "ultra-kv tcp server listening"
         );
 
-        loop {
-            tokio::select! {
-                _ = &mut shutdown => {
-                    info!("tcp server shutdown requested");
-                    break;
-                }
-                accept_result = self.listener.accept() => {
-                    let (stream, peer) = accept_result?;
-                    let connection_id = telemetry.accepted();
-                    let permit = match Arc::clone(&semaphore).try_acquire_owned() {
-                        Ok(permit) => permit,
-                        Err(_) => {
-                            telemetry.rejected();
-                            report_connection_rejected(connection_id, peer);
-                            drop(stream);
-                            continue;
-                        }
-                    };
-
-                    let engine = self.engine.clone();
-                    let config = self.config;
-                    let target = self.target;
-                    let telemetry = telemetry.clone();
-                    let shutdown = connection_shutdown.clone();
-                    connections.spawn(async move {
-                        run_connection(
-                            stream,
-                            engine,
-                            ConnectionContext {
-                                peer,
-                                connection_id,
-                                config,
-                                target,
-                                telemetry,
-                                shutdown,
-                            },
-                            permit,
-                        )
-                        .await
-                    });
-                }
-                joined = connections.join_next(), if !connections.is_empty() => {
-                    observe_optional_connection_result(joined);
-                }
-            }
+        for listener in listeners {
+            acceptors.spawn(run_listener(
+                listener,
+                engine.clone(),
+                config,
+                target,
+                telemetry.clone(),
+                Arc::clone(&semaphore),
+                connection_shutdown.clone(),
+            ));
         }
 
+        let server_error = tokio::select! {
+            _ = &mut shutdown => {
+                info!("tcp server shutdown requested");
+                None
+            }
+            joined = acceptors.join_next(), if !acceptors.is_empty() => {
+                match joined {
+                    Some(Ok(Err(error))) => Some(error),
+                    Some(Err(error)) => Some(io::Error::other(format!(
+                        "TCP listener task failed: {error}"
+                    ))),
+                    Some(Ok(Ok(()))) | None => Some(io::Error::other(
+                        "TCP listener task stopped before server shutdown",
+                    )),
+                }
+            }
+        };
+
         connection_shutdown.cancel();
-        drain_connections(&mut connections, self.config.shutdown_grace).await;
+        drain_connections(&mut acceptors, config.shutdown_grace).await;
 
         let stats = telemetry.snapshot();
         info!(
@@ -668,16 +721,78 @@ where
             v2_batch_bytes_max = stats.v2_batch_bytes_max,
             "tcp server stopped"
         );
-        Ok(())
+        server_error.map_or(Ok(()), Err)
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
+        self.listeners
+            .first()
+            .ok_or_else(|| io::Error::other("TCP server has no listeners"))?
+            .local_addr()
     }
 
     pub fn telemetry(&self) -> TcpServerTelemetry {
         self.telemetry.clone()
     }
+}
+
+async fn run_listener<E>(
+    listener: TcpListener,
+    engine: E,
+    config: TcpServerConfig,
+    target: EngineTarget,
+    telemetry: TcpServerTelemetry,
+    semaphore: Arc<Semaphore>,
+    shutdown: CancellationToken,
+) -> io::Result<()>
+where
+    E: KvEngine + Clone + Send + 'static,
+{
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            accept_result = listener.accept() => {
+                let (stream, peer) = accept_result?;
+                let connection_id = telemetry.accepted();
+                let permit = match Arc::clone(&semaphore).try_acquire_owned() {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        telemetry.rejected();
+                        report_connection_rejected(connection_id, peer);
+                        drop(stream);
+                        continue;
+                    }
+                };
+                let engine = engine.clone();
+                let telemetry = telemetry.clone();
+                let shutdown = shutdown.clone();
+                connections.spawn(async move {
+                    run_connection(
+                        stream,
+                        engine,
+                        ConnectionContext {
+                            peer,
+                            connection_id,
+                            config,
+                            target,
+                            telemetry,
+                            shutdown,
+                        },
+                        permit,
+                    )
+                    .await
+                });
+            }
+            joined = connections.join_next(), if !connections.is_empty() => {
+                observe_optional_connection_result(joined);
+            }
+        }
+    }
+    while let Some(joined) = connections.join_next().await {
+        observe_connection_result(joined);
+    }
+    Ok(())
 }
 
 async fn drain_connections(connections: &mut JoinSet<io::Result<()>>, shutdown_grace: Duration) {
@@ -957,6 +1072,24 @@ struct TargetedConnectionContext<'context> {
     shutdown: &'context CancellationToken,
 }
 
+struct PendingV2Value {
+    insert_at: usize,
+    value: EngineValue,
+}
+
+#[derive(Clone, Copy)]
+struct V2BatchSummary {
+    operations: usize,
+    encoded_response_bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+struct V2RequestExecutionContext<'context> {
+    target: EngineTarget,
+    io_timeout: Duration,
+    telemetry: &'context TcpServerTelemetry,
+}
+
 async fn handle_native_v2_connection<S, E, O>(
     stream: &mut S,
     engine: &mut E,
@@ -976,92 +1109,140 @@ where
     } = context;
     let mut read_buffer = BytesMut::with_capacity(8 * 1024);
     let mut write_buffer = BytesMut::with_capacity(8 * 1024);
+    let mut pending_values = Vec::with_capacity(config.v2_pipeline_max_ops);
+    let mut buffered_header = None;
+    let mut request_sequence = 1_u64;
     loop {
-        if !read_complete_v2_frame(stream, &mut read_buffer, config, telemetry, shutdown).await? {
+        let Some(first_header) = read_complete_v2_frame(
+            stream,
+            &mut read_buffer,
+            &mut buffered_header,
+            config,
+            telemetry,
+            shutdown,
+        )
+        .await?
+        else {
             return Ok(());
-        }
+        };
 
-        let batch_started = Instant::now();
+        let batch_deadline = Instant::now() + config.v2_pipeline_max_duration;
         let mut batch_ops = 0usize;
         let mut batch_response_bytes = 0u64;
+        let mut consumed = 0usize;
+        let mut next_header = Some(first_header);
         let mut peer_closed = false;
 
-        while let Some(header) = decode_direct_v2_header(&read_buffer, config, telemetry)? {
-            if header.frame_len > read_buffer.len() {
-                break;
-            }
+        while let Some(header) = next_header.take() {
+            let frame_start = consumed;
+            let frame_end = frame_start + header.frame_len;
             if O::ENABLED {
                 telemetry.bytes_received(header.frame_len as u64);
             }
             let response_start = write_buffer.len();
-            let payload = &read_buffer[V2_DIRECT_REQUEST_HEADER_BYTES..header.frame_len];
-            let mut observation = prepare_v2_observation::<O>(
-                header.request_id,
-                header.opcode,
-                header.frame_len,
-                telemetry,
-            );
-            let operation = execute_v2_request(
-                engine,
-                V2RequestExecution {
-                    target: endpoint_target,
-                    opcode: header.opcode,
-                    request_id: header.request_id,
-                    payload,
-                    io_timeout: config.io_timeout,
-                    telemetry,
-                },
-                &mut write_buffer,
-            );
+            let pending_values_before = pending_values.len();
+            let payload_start = frame_start + V2_DIRECT_REQUEST_HEADER_BYTES;
+            let payload = &read_buffer[payload_start..frame_end];
+            let request_id = request_sequence;
+            request_sequence = request_sequence.wrapping_add(1).max(1);
+            let mut observation =
+                prepare_v2_observation::<O>(request_id, header.opcode, header.frame_len, telemetry);
             let request_span = observation
                 .as_ref()
                 .and_then(|observation| observation.span.as_ref());
-            let response_failed = if let Some(span) = request_span {
-                operation.instrument(span.clone()).await?
+            let response_failed = if header.opcode == V2Opcode::Get && E::GET_HAS_IMMEDIATE_PATH {
+                let _entered = request_span.map(tracing::Span::enter);
+                execute_v2_immediate_get(engine, payload, &mut write_buffer, &mut pending_values)?
             } else {
-                operation.await?
+                let operation = execute_v2_request(
+                    engine,
+                    header.opcode,
+                    payload,
+                    V2RequestExecutionContext {
+                        target: endpoint_target,
+                        io_timeout: config.io_timeout,
+                        telemetry,
+                    },
+                    &mut write_buffer,
+                    &mut pending_values,
+                );
+                if let Some(span) = request_span {
+                    operation.instrument(span.clone()).await?
+                } else {
+                    operation.await?
+                }
             };
             if let Some(observation) = observation.as_mut() {
                 observation.response_failed = response_failed;
             }
-            let encoded_len = write_buffer.len().saturating_sub(response_start) as u64;
+            let retained_value_bytes = pending_values[pending_values_before..]
+                .iter()
+                .map(|pending| pending.value.as_ref().len())
+                .sum::<usize>();
+            let encoded_len =
+                write_buffer.len().saturating_sub(response_start) + retained_value_bytes;
             batch_ops = batch_ops.saturating_add(1);
-            batch_response_bytes = batch_response_bytes.saturating_add(encoded_len);
+            batch_response_bytes = batch_response_bytes.saturating_add(encoded_len as u64);
             if let Some(observation) = observation {
                 observations.push(observation);
             }
-            read_buffer.advance(header.frame_len);
+            consumed = frame_end;
 
             if batch_ops >= config.v2_pipeline_max_ops
-                || write_buffer.len() >= config.v2_pipeline_max_bytes
-                || batch_started.elapsed() >= config.v2_pipeline_max_duration
+                || batch_response_bytes >= config.v2_pipeline_max_bytes as u64
+                || (should_check_v2_batch_time(batch_ops) && Instant::now() >= batch_deadline)
             {
                 break;
             }
-            if decode_direct_v2_header(&read_buffer, config, telemetry)?
-                .is_some_and(|next| next.frame_len <= read_buffer.len())
-            {
+
+            next_header = decode_direct_v2_header(&read_buffer[consumed..], config, telemetry)?;
+            if next_header.is_some_and(|next| next.frame_len <= read_buffer.len() - consumed) {
                 continue;
             }
+            if next_header.is_some() {
+                buffered_header = next_header.take();
+                break;
+            }
+            next_header = None;
             match stream.read_buf(&mut read_buffer).now_or_never() {
                 Some(Ok(0)) => peer_closed = true,
-                Some(Ok(_)) => continue,
+                Some(Ok(_)) => {
+                    next_header =
+                        decode_direct_v2_header(&read_buffer[consumed..], config, telemetry)?;
+                    if next_header
+                        .is_some_and(|next| next.frame_len <= read_buffer.len() - consumed)
+                    {
+                        continue;
+                    }
+                    buffered_header = next_header.take();
+                }
                 Some(Err(error)) => return Err(error),
                 None => break,
             }
         }
+        read_buffer.advance(consumed);
 
         flush_v2_batch(
             stream,
             &mut write_buffer,
+            &mut pending_values,
             &mut observations,
-            batch_ops,
-            batch_response_bytes,
+            V2BatchSummary {
+                operations: batch_ops,
+                encoded_response_bytes: batch_response_bytes,
+            },
             config.io_timeout,
             telemetry,
         )
         .await?;
         if peer_closed {
+            if !read_buffer.is_empty() {
+                telemetry.protocol_error();
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "connection closed with an incomplete native v2 frame",
+                ));
+            }
             return Ok(());
         }
     }
@@ -1070,30 +1251,35 @@ where
 async fn read_complete_v2_frame<S>(
     stream: &mut S,
     read_buffer: &mut BytesMut,
+    buffered_header: &mut Option<V2RequestHeader>,
     config: TcpServerConfig,
     telemetry: &TcpServerTelemetry,
     shutdown: &CancellationToken,
-) -> io::Result<bool>
+) -> io::Result<Option<V2RequestHeader>>
 where
     S: AsyncRead + Unpin + Send,
 {
     loop {
-        if decode_direct_v2_header(read_buffer, config, telemetry)?
-            .is_some_and(|header| header.frame_len <= read_buffer.len())
+        if buffered_header.is_none() {
+            *buffered_header = decode_direct_v2_header(read_buffer, config, telemetry)?;
+        }
+        if let Some(header) = *buffered_header
+            && header.frame_len <= read_buffer.len()
         {
-            return Ok(true);
+            *buffered_header = None;
+            return Ok(Some(header));
         }
         let read = tokio::select! {
-            _ = shutdown.cancelled() => return Ok(false),
+            _ = shutdown.cancelled() => return Ok(None),
             result = timeout(config.idle_timeout, stream.read_buf(read_buffer)) => result,
         };
         match read {
             Err(_) => {
                 telemetry.timeout();
                 report_idle_timeout();
-                return Ok(false);
+                return Ok(None);
             }
-            Ok(Ok(0)) if read_buffer.is_empty() => return Ok(false),
+            Ok(Ok(0)) if read_buffer.is_empty() => return Ok(None),
             Ok(Ok(0)) => {
                 telemetry.protocol_error();
                 return Err(io::Error::new(
@@ -1221,9 +1407,9 @@ fn report_invalid_protocol(error: &KvError) {
 async fn flush_v2_batch<S, O>(
     stream: &mut S,
     write_buffer: &mut BytesMut,
+    pending_values: &mut Vec<PendingV2Value>,
     observations: &mut O,
-    batch_operations: usize,
-    encoded_response_bytes: u64,
+    summary: V2BatchSummary,
     io_timeout: Duration,
     telemetry: &TcpServerTelemetry,
 ) -> io::Result<()>
@@ -1232,12 +1418,18 @@ where
     O: RequestObservations,
 {
     if write_buffer.is_empty() {
+        pending_values.clear();
         return Ok(());
     }
-    let send_result = match timeout(io_timeout, stream.write_all(write_buffer)).await {
+    let send_result = match timeout(
+        io_timeout,
+        write_all_v2_vectored(stream, write_buffer, pending_values),
+    )
+    .await
+    {
         Ok(Ok(())) => {
             if O::ENABLED {
-                telemetry.bytes_sent(encoded_response_bytes);
+                telemetry.bytes_sent(summary.encoded_response_bytes);
             }
             Ok(())
         }
@@ -1254,11 +1446,60 @@ where
     };
     let send_failed = send_result.is_err();
     if O::ENABLED {
-        telemetry.observe_v2_batch(batch_operations, encoded_response_bytes, send_failed);
+        telemetry.observe_v2_batch(
+            summary.operations,
+            summary.encoded_response_bytes,
+            send_failed,
+        );
     }
     observations.observe_batch(telemetry, send_failed);
     write_buffer.clear();
+    pending_values.clear();
     send_result
+}
+
+async fn write_all_v2_vectored<S>(
+    stream: &mut S,
+    write_buffer: &[u8],
+    pending_values: &[PendingV2Value],
+) -> io::Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
+    if pending_values.is_empty() {
+        return stream.write_all(write_buffer).await;
+    }
+
+    let mut slices = Vec::with_capacity(pending_values.len().saturating_mul(2).saturating_add(1));
+    let mut buffer_offset = 0usize;
+    for pending in pending_values {
+        if pending.insert_at > buffer_offset {
+            slices.push(IoSlice::new(
+                &write_buffer[buffer_offset..pending.insert_at],
+            ));
+        }
+        if !pending.value.as_ref().is_empty() {
+            slices.push(IoSlice::new(pending.value.as_ref()));
+        }
+        buffer_offset = pending.insert_at;
+    }
+    if buffer_offset < write_buffer.len() {
+        slices.push(IoSlice::new(&write_buffer[buffer_offset..]));
+    }
+
+    let mut remaining = slices.as_mut_slice();
+    while !remaining.is_empty() {
+        let slice_count = remaining.len().min(V2_MAX_WRITE_IO_SLICES);
+        let written = stream.write_vectored(&remaining[..slice_count]).await?;
+        if written == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "failed to write native v2 response batch",
+            ));
+        }
+        IoSlice::advance_slices(&mut remaining, written);
+    }
+    Ok(())
 }
 
 fn observe_pending_request(
@@ -1288,37 +1529,55 @@ fn engine_operation_index(opcode: V2Opcode) -> usize {
     }
 }
 
-struct V2RequestExecution<'request> {
-    target: EngineTarget,
-    opcode: V2Opcode,
-    request_id: u64,
-    payload: &'request [u8],
-    io_timeout: Duration,
-    telemetry: &'request TcpServerTelemetry,
+#[inline(always)]
+fn should_check_v2_batch_time(batch_ops: usize) -> bool {
+    batch_ops.is_multiple_of(V2_BATCH_TIME_CHECK_INTERVAL)
 }
 
-async fn execute_v2_request<E>(
+#[inline(always)]
+fn execute_v2_immediate_get<E>(
     engine: &mut E,
-    request: V2RequestExecution<'_>,
+    key: &[u8],
     output: &mut BytesMut,
+    pending_values: &mut Vec<PendingV2Value>,
 ) -> io::Result<bool>
 where
     E: KvEngine,
 {
-    let V2RequestExecution {
+    match engine.get_immediate(key) {
+        Ok(Some(value)) => append_v2_value_response(output, pending_values, value)
+            .map(|_| false)
+            .map_err(io::Error::other),
+        Ok(None) => append_v2_empty_response(output, V2Status::NotFound)
+            .map(|_| false)
+            .map_err(io::Error::other),
+        Err(error) => append_engine_error(output, &error),
+    }
+}
+
+#[inline(always)]
+async fn execute_v2_request<E>(
+    engine: &mut E,
+    opcode: V2Opcode,
+    payload: &[u8],
+    context: V2RequestExecutionContext<'_>,
+    output: &mut BytesMut,
+    pending_values: &mut Vec<PendingV2Value>,
+) -> io::Result<bool>
+where
+    E: KvEngine,
+{
+    let V2RequestExecutionContext {
         target,
-        opcode,
-        request_id,
-        payload,
         io_timeout,
         telemetry,
-    } = request;
+    } = context;
     let encoded = match opcode {
         V2Opcode::Ping => {
             if let Err(error) = validate_empty_v2_payload(payload) {
-                return append_engine_error(output, request_id, &error);
+                return append_engine_error(output, &error);
             }
-            append_v2_empty_response(output, request_id, V2Status::Ok)
+            append_v2_empty_response(output, V2Status::Ok)
         }
         V2Opcode::Get => match await_engine_operation(
             engine.get(payload),
@@ -1328,17 +1587,15 @@ where
         )
         .await
         {
-            Some(Ok(Some(value))) => {
-                append_v2_response(output, request_id, V2Status::Value, value.as_ref())
-            }
-            Some(Ok(None)) => append_v2_empty_response(output, request_id, V2Status::NotFound),
-            Some(Err(error)) => return append_engine_error(output, request_id, &error),
-            None => return append_timeout_error(output, request_id),
+            Some(Ok(Some(value))) => append_v2_value_response(output, pending_values, value),
+            Some(Ok(None)) => append_v2_empty_response(output, V2Status::NotFound),
+            Some(Err(error)) => return append_engine_error(output, &error),
+            None => return append_timeout_error(output),
         },
         V2Opcode::Set => {
             let set = match parse_v2_set_payload(payload) {
                 Ok(set) => set,
-                Err(error) => return append_engine_error(output, request_id, &error),
+                Err(error) => return append_engine_error(output, &error),
             };
             match await_engine_operation(
                 engine.set(
@@ -1353,9 +1610,9 @@ where
             )
             .await
             {
-                Some(Ok(())) => append_v2_empty_response(output, request_id, V2Status::Ok),
-                Some(Err(error)) => return append_engine_error(output, request_id, &error),
-                None => return append_timeout_error(output, request_id),
+                Some(Ok(())) => append_v2_empty_response(output, V2Status::Ok),
+                Some(Err(error)) => return append_engine_error(output, &error),
+                None => return append_timeout_error(output),
             }
         }
         V2Opcode::Del => match await_engine_operation(
@@ -1368,15 +1625,14 @@ where
         {
             Some(Ok(existed)) => append_v2_empty_response(
                 output,
-                request_id,
                 if existed {
                     V2Status::True
                 } else {
                     V2Status::False
                 },
             ),
-            Some(Err(error)) => return append_engine_error(output, request_id, &error),
-            None => return append_timeout_error(output, request_id),
+            Some(Err(error)) => return append_engine_error(output, &error),
+            None => return append_timeout_error(output),
         },
         V2Opcode::Exists => match await_engine_operation(
             engine.exists(payload),
@@ -1388,33 +1644,47 @@ where
         {
             Some(Ok(exists)) => append_v2_empty_response(
                 output,
-                request_id,
                 if exists {
                     V2Status::True
                 } else {
                     V2Status::False
                 },
             ),
-            Some(Err(error)) => return append_engine_error(output, request_id, &error),
-            None => return append_timeout_error(output, request_id),
+            Some(Err(error)) => return append_engine_error(output, &error),
+            None => return append_timeout_error(output),
         },
         V2Opcode::Stats => {
             if let Err(error) = validate_empty_v2_payload(payload) {
-                return append_engine_error(output, request_id, &error);
+                return append_engine_error(output, &error);
             }
             let stats = engine.stats();
-            append_v2_stats_response(output, request_id, stats.hits, stats.misses, stats.items)
+            append_v2_stats_response(output, stats.hits, stats.misses, stats.items)
         }
         V2Opcode::DetailedStats => {
             if let Err(error) = validate_empty_v2_payload(payload) {
-                return append_engine_error(output, request_id, &error);
+                return append_engine_error(output, &error);
             }
-            append_v2_detailed_stats_response(output, request_id, &detailed_stats(engine.stats()))
+            append_v2_detailed_stats_response(output, &detailed_stats(engine.stats()))
         }
     };
     encoded.map(|_| false).map_err(io::Error::other)
 }
 
+fn append_v2_value_response(
+    output: &mut BytesMut,
+    pending_values: &mut Vec<PendingV2Value>,
+    value: EngineValue,
+) -> KvResult<usize> {
+    let value_len = value.as_ref().len();
+    append_v2_response_header(output, V2Status::Value, value_len)?;
+    pending_values.push(PendingV2Value {
+        insert_at: output.len(),
+        value,
+    });
+    Ok(V2_RESPONSE_HEADER_BYTES + value_len)
+}
+
+#[inline(always)]
 async fn await_engine_operation<F, T>(
     operation: F,
     can_yield: bool,
@@ -1446,20 +1716,15 @@ fn validate_empty_v2_payload(payload: &[u8]) -> KvResult<()> {
     }
 }
 
-fn append_engine_error(
-    output: &mut BytesMut,
-    request_id: u64,
-    error: &KvError,
-) -> io::Result<bool> {
-    append_v2_error_response(output, request_id, error)
+fn append_engine_error(output: &mut BytesMut, error: &KvError) -> io::Result<bool> {
+    append_v2_error_response(output, error)
         .map(|_| true)
         .map_err(io::Error::other)
 }
 
-fn append_timeout_error(output: &mut BytesMut, request_id: u64) -> io::Result<bool> {
+fn append_timeout_error(output: &mut BytesMut) -> io::Result<bool> {
     append_engine_error(
         output,
-        request_id,
         &KvError::RemoteEngine {
             code: crate::interfaces::dto::engine_messages::EngineErrorCode::ENGINE_UNAVAILABLE
                 .as_u16(),
@@ -1520,6 +1785,7 @@ mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
     use std::future;
     use std::io;
+    use std::io::IoSlice;
     #[cfg(unix)]
     use std::os::fd::AsRawFd;
     use std::pin::Pin;
@@ -1529,7 +1795,7 @@ mod tests {
 
     use bytes::{Bytes, BytesMut};
     use opentelemetry::trace::TraceId;
-    use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::Semaphore;
     use tokio::task::JoinSet;
@@ -1543,13 +1809,14 @@ mod tests {
         ConnectionContext, EnabledRequestObservations, PendingRequestObservation,
         RequestObservations, TCP_OPERATIONS, TCP_REQUEST_DURATION_BUCKETS_SECONDS, TcpKvServer,
         TcpOtelMetrics, TcpServerConfig, TcpServerMetrics, TcpServerStats, TcpServerTelemetry,
-        configure_busy_poll, drain_connections, engine_operation_index, flush_v2_batch,
-        handle_connection, observe_connection_result, observe_optional_connection_result,
-        record_trace_id, report_connection_cancelled, report_connection_drain_timeout,
-        report_connection_rejected, report_idle_timeout, report_invalid_protocol, request_span,
-        run_connection_after_setup,
+        V2BatchSummary, append_v2_value_response, configure_busy_poll, drain_connections,
+        engine_operation_index, flush_v2_batch, handle_connection, observe_connection_result,
+        observe_optional_connection_result, record_trace_id, report_connection_cancelled,
+        report_connection_drain_timeout, report_connection_rejected, report_idle_timeout,
+        report_invalid_protocol, request_span, run_connection_after_setup, write_all_v2_vectored,
     };
     use crate::application::dashmap_engine::DashMapEngine;
+    use crate::application::engine::EngineValue;
     use crate::application::use_cases::KvUseCase;
     use crate::domain::entities::storage::StorageClass;
     use crate::domain::services::{DefaultStoragePolicy, StoragePolicy};
@@ -1604,16 +1871,15 @@ mod tests {
     }
 
     #[test]
-    fn v2_response_framing_reuses_capacity_and_rejects_invalid_frames_atomically() {
+    fn v2_response_framing_reuses_capacity_and_rejects_oversized_frames_atomically() {
         let mut write_buffer = BytesMut::with_capacity(64);
         let initial_capacity = write_buffer.capacity();
-        let encoded = append_v2_empty_response(&mut write_buffer, 1, V2Status::Ok)
+        let encoded = append_v2_empty_response(&mut write_buffer, V2Status::Ok)
             .expect("bounded response frame");
         assert_eq!(encoded, V2_RESPONSE_HEADER_BYTES);
         let header = try_decode_v2_response_header(&write_buffer)
             .expect("response header")
             .expect("complete response header");
-        assert_eq!(header.request_id, 1);
         assert_eq!(header.status, V2Status::Ok);
         assert_eq!(header.payload_len, 0);
 
@@ -1621,12 +1887,9 @@ mod tests {
         assert_eq!(write_buffer.capacity(), initial_capacity);
         write_buffer.extend_from_slice(b"sentinel");
         let before = write_buffer.clone();
-        assert!(append_v2_empty_response(&mut write_buffer, 0, V2Status::Ok).is_err());
-        assert_eq!(write_buffer, before);
         assert!(
             append_v2_response(
                 &mut write_buffer,
-                1,
                 V2Status::Value,
                 &vec![0; MAX_PROTOCOL_FRAME_BYTES]
             )
@@ -1648,6 +1911,14 @@ mod tests {
         assert!(valid.validate().is_ok());
 
         for invalid in [
+            TcpServerConfig {
+                listener_count: 0,
+                ..valid
+            },
+            TcpServerConfig {
+                listener_count: 1_025,
+                ..valid
+            },
             TcpServerConfig {
                 v2_pipeline_max_ops: 0,
                 ..valid
@@ -1681,6 +1952,30 @@ mod tests {
         ] {
             assert!(invalid.validate().is_err());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn reuse_port_binds_every_listener_to_the_same_endpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (use_case, _directory) = tcp_fixture("tcp-reuse-port").await?;
+        let server = TcpKvServer::bind_with_config(
+            "127.0.0.1:0",
+            DashMapEngine::new(use_case),
+            EngineTarget::Hot,
+            TcpServerConfig {
+                listener_count: 2,
+                ..TcpServerConfig::default()
+            },
+        )
+        .await?;
+        let addresses = server
+            .listeners
+            .iter()
+            .map(TcpListener::local_addr)
+            .collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(addresses, vec![addresses[0]; 2]);
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -1746,7 +2041,7 @@ mod tests {
             ),
         ] {
             let mut encoded = BytesMut::new();
-            append_v2_error_response(&mut encoded, 1, &error).expect("error response");
+            append_v2_error_response(&mut encoded, &error).expect("error response");
             let header = try_decode_v2_response_header(&encoded)
                 .expect("decode response")
                 .expect("response header");
@@ -1953,6 +2248,150 @@ mod tests {
         }
     }
 
+    struct PartialVectoredWriter {
+        output: Vec<u8>,
+        max_bytes_per_write: usize,
+    }
+
+    impl AsyncWrite for PartialVectoredWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buffer: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let written = buffer.len().min(self.max_bytes_per_write);
+            self.output.extend_from_slice(&buffer[..written]);
+            Poll::Ready(Ok(written))
+        }
+
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buffers: &[IoSlice<'_>],
+        ) -> Poll<io::Result<usize>> {
+            let mut remaining = self.max_bytes_per_write;
+            let mut written = 0usize;
+            for buffer in buffers {
+                if remaining == 0 {
+                    break;
+                }
+                let count = buffer.len().min(remaining);
+                self.output.extend_from_slice(&buffer[..count]);
+                written += count;
+                remaining -= count;
+            }
+            Poll::Ready(Ok(written))
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            true
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn native_v2_vectored_get_batch_preserves_order_across_partial_writes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut headers = BytesMut::new();
+        let mut pending_values = Vec::new();
+        append_v2_value_response(
+            &mut headers,
+            &mut pending_values,
+            EngineValue::from(Bytes::from_static(b"one")),
+        )?;
+        append_v2_empty_response(&mut headers, V2Status::NotFound)?;
+        append_v2_value_response(
+            &mut headers,
+            &mut pending_values,
+            EngineValue::from(Bytes::from_static(b"two")),
+        )?;
+
+        let mut expected = BytesMut::new();
+        append_v2_response(&mut expected, V2Status::Value, b"one")?;
+        append_v2_empty_response(&mut expected, V2Status::NotFound)?;
+        append_v2_response(&mut expected, V2Status::Value, b"two")?;
+
+        let mut writer = PartialVectoredWriter {
+            output: Vec::new(),
+            max_bytes_per_write: 2,
+        };
+        write_all_v2_vectored(&mut writer, &headers, &pending_values).await?;
+        assert_eq!(writer.output, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_v2_vectored_write_zero_fails_closed() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut headers = BytesMut::new();
+        let mut pending_values = Vec::new();
+        append_v2_value_response(
+            &mut headers,
+            &mut pending_values,
+            EngineValue::from(Bytes::from_static(b"value")),
+        )?;
+        let mut writer = PartialVectoredWriter {
+            output: Vec::new(),
+            max_bytes_per_write: 0,
+        };
+
+        let error = write_all_v2_vectored(&mut writer, &headers, &pending_values)
+            .await
+            .expect_err("zero-byte vectored writes must fail");
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn native_v2_flushes_complete_frames_before_rejecting_truncated_tail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (use_case, _directory) = tcp_fixture("tcp-v2-truncated-tail").await?;
+        let telemetry = TcpServerTelemetry {
+            metrics: Some(Arc::new(TcpServerMetrics::new())),
+            otel: None,
+            tracing_enabled: false,
+            trace_sequence: None,
+        };
+        let (mut client, server) = tokio::io::duplex(256);
+        let mut request = BytesMut::new();
+        append_v2_request_header(&mut request, V2RequestMode::Direct, V2Opcode::Ping, 0)?;
+        request.extend_from_slice(&[V2Opcode::Get as u8]);
+
+        let server_result = handle_connection(
+            server,
+            DashMapEngine::new(use_case),
+            TcpServerConfig::default(),
+            EngineTarget::Hot,
+            telemetry.clone(),
+            CancellationToken::new(),
+        );
+        let client_result = async {
+            client.write_all(&request).await?;
+            client.shutdown().await?;
+            let mut response = [0_u8; V2_RESPONSE_HEADER_BYTES];
+            client.read_exact(&mut response).await?;
+            let header = try_decode_v2_response_header(&response)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing PING response header"))?;
+            assert_eq!(header.status, V2Status::Ok);
+            Ok::<(), io::Error>(())
+        };
+
+        let (server_result, client_result) = tokio::join!(server_result, client_result);
+        client_result?;
+        let error = server_result.expect_err("truncated tail must fail closed");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(telemetry.snapshot().protocol_errors, 1);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn native_v2_batch_write_failure_is_observable_and_drains_pending_requests()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1964,14 +2403,18 @@ mod tests {
         };
         let mut transport = MalformedReadBrokenWrite::new(&[]);
         let mut write_buffer = BytesMut::new();
+        let mut pending_values = Vec::new();
         let mut observations = EnabledRequestObservations::default();
 
         flush_v2_batch(
             &mut transport,
             &mut write_buffer,
+            &mut pending_values,
             &mut observations,
-            0,
-            0,
+            V2BatchSummary {
+                operations: 0,
+                encoded_response_bytes: 0,
+            },
             Duration::from_secs(1),
             &telemetry,
         )
@@ -1989,9 +2432,12 @@ mod tests {
         let error = flush_v2_batch(
             &mut transport,
             &mut write_buffer,
+            &mut pending_values,
             &mut observations,
-            1,
-            8,
+            V2BatchSummary {
+                operations: 1,
+                encoded_response_bytes: 8,
+            },
             Duration::from_secs(1),
             &telemetry,
         )
@@ -2065,13 +2511,7 @@ mod tests {
         drop(client);
 
         let mut valid_request = BytesMut::new();
-        append_v2_request_header(
-            &mut valid_request,
-            V2RequestMode::Direct,
-            V2Opcode::Ping,
-            1,
-            0,
-        )?;
+        append_v2_request_header(&mut valid_request, V2RequestMode::Direct, V2Opcode::Ping, 0)?;
         let error = handle_connection(
             MalformedReadBrokenWrite::new(&valid_request),
             DashMapEngine::new(Arc::clone(&use_case)),
@@ -2190,7 +2630,6 @@ mod tests {
             &mut request_frame,
             V2RequestMode::Direct,
             V2Opcode::Get,
-            1,
             large_key.len(),
         )?;
         request_frame.extend_from_slice(&large_key);
@@ -2244,7 +2683,16 @@ mod tests {
         .await?;
         // SAFETY: shutdown does not close or transfer ownership of the listener
         // descriptor; TcpListener remains its sole owner and drops it normally.
-        let result = unsafe { libc::shutdown(server.listener.as_raw_fd(), libc::SHUT_RDWR) };
+        let result = unsafe {
+            libc::shutdown(
+                server
+                    .listeners
+                    .first()
+                    .expect("server listener")
+                    .as_raw_fd(),
+                libc::SHUT_RDWR,
+            )
+        };
         assert_eq!(result, 0);
 
         let error = timeout(Duration::from_secs(1), server.run_until(future::pending()))
@@ -2302,13 +2750,17 @@ mod tests {
             trace_sequence: None,
         };
         let mut output = BytesMut::from(&b"success"[..]);
+        let mut pending_values = Vec::new();
         let mut observations = EnabledRequestObservations::default();
         flush_v2_batch(
             &mut tokio::io::sink(),
             &mut output,
+            &mut pending_values,
             &mut observations,
-            1,
-            7,
+            V2BatchSummary {
+                operations: 1,
+                encoded_response_bytes: 7,
+            },
             Duration::from_secs(1),
             &telemetry,
         )
@@ -2320,9 +2772,12 @@ mod tests {
             flush_v2_batch(
                 &mut MalformedReadBrokenWrite::new(&[]),
                 &mut output,
+                &mut pending_values,
                 &mut observations,
-                1,
-                7,
+                V2BatchSummary {
+                    operations: 1,
+                    encoded_response_bytes: 7,
+                },
                 Duration::from_secs(1),
                 &telemetry,
             )
@@ -2334,9 +2789,12 @@ mod tests {
             flush_v2_batch(
                 &mut PendingWrite,
                 &mut output,
+                &mut pending_values,
                 &mut observations,
-                1,
-                7,
+                V2BatchSummary {
+                    operations: 1,
+                    encoded_response_bytes: 7,
+                },
                 Duration::from_millis(1),
                 &telemetry,
             )

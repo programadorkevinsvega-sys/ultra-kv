@@ -4,9 +4,9 @@ use crate::infrastructure::protocol::MAX_PROTOCOL_FRAME_BYTES;
 use crate::shared::engine_target::EngineTarget;
 use crate::shared::error::{KvError, KvResult};
 
-pub const V2_DIRECT_REQUEST_HEADER_BYTES: usize = 13;
-pub const V2_GATEWAY_REQUEST_HEADER_BYTES: usize = 14;
-pub const V2_RESPONSE_HEADER_BYTES: usize = 13;
+pub const V2_DIRECT_REQUEST_HEADER_BYTES: usize = 5;
+pub const V2_GATEWAY_REQUEST_HEADER_BYTES: usize = 6;
+pub const V2_RESPONSE_HEADER_BYTES: usize = 5;
 pub const V2_MAX_PIPELINE_OPS: usize = 4_096;
 pub const V2_MAX_PIPELINE_BYTES: usize = 16 * 1024 * 1024;
 pub const V2_SET_PREFIX_BYTES: usize = 13;
@@ -86,14 +86,12 @@ impl V2RequestMode {
 pub struct V2RequestHeader {
     pub target: Option<EngineTarget>,
     pub opcode: V2Opcode,
-    pub request_id: u64,
     pub payload_len: usize,
     pub frame_len: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V2ResponseHeader {
-    pub request_id: u64,
     pub status: V2Status,
     pub payload_len: usize,
     pub frame_len: usize,
@@ -110,10 +108,8 @@ pub fn append_v2_request_header(
     output: &mut BytesMut,
     mode: V2RequestMode,
     opcode: V2Opcode,
-    request_id: u64,
     payload_len: usize,
 ) -> KvResult<()> {
-    validate_request_id(request_id)?;
     validate_frame_len(mode.header_bytes(), payload_len)?;
     let payload_len = u32::try_from(payload_len).map_err(|_| KvError::ProtocolPayloadTooLarge {
         actual: payload_len,
@@ -125,18 +121,15 @@ pub fn append_v2_request_header(
         output.put_u8(target.as_u8());
     }
     output.put_u8(opcode as u8);
-    output.put_u64_le(request_id);
     output.put_u32_le(payload_len);
     Ok(())
 }
 
 pub fn append_v2_response_header(
     output: &mut BytesMut,
-    request_id: u64,
     status: V2Status,
     payload_len: usize,
 ) -> KvResult<()> {
-    validate_request_id(request_id)?;
     validate_frame_len(V2_RESPONSE_HEADER_BYTES, payload_len)?;
     let payload_len = u32::try_from(payload_len).map_err(|_| KvError::ProtocolPayloadTooLarge {
         actual: payload_len,
@@ -144,7 +137,6 @@ pub fn append_v2_response_header(
     })?;
 
     output.reserve(V2_RESPONSE_HEADER_BYTES);
-    output.put_u64_le(request_id);
     output.put_u8(status as u8);
     output.put_u32_le(payload_len);
     Ok(())
@@ -170,14 +162,11 @@ pub fn try_decode_v2_request_header(
     };
     let opcode = V2Opcode::from_u8(frame[opcode_offset])
         .ok_or(KvError::Protocol("unknown native v2 opcode"))?;
-    let request_id = read_u64(frame, opcode_offset + 1);
-    validate_request_id(request_id)?;
-    let payload_len = read_u32(frame, opcode_offset + 9) as usize;
+    let payload_len = read_u32(frame, opcode_offset + 1) as usize;
     let frame_len = validate_frame_len(header_len, payload_len)?;
     Ok(Some(V2RequestHeader {
         target,
         opcode,
-        request_id,
         payload_len,
         frame_len,
     }))
@@ -188,14 +177,11 @@ pub fn try_decode_v2_response_header(frame: &[u8]) -> KvResult<Option<V2Response
         return Ok(None);
     }
 
-    let request_id = read_u64(frame, 0);
-    validate_request_id(request_id)?;
-    let status = V2Status::from_u8(frame[8])
+    let status = V2Status::from_u8(frame[0])
         .ok_or(KvError::Protocol("unknown native v2 response status"))?;
-    let payload_len = read_u32(frame, 9) as usize;
+    let payload_len = read_u32(frame, 1) as usize;
     let frame_len = validate_frame_len(V2_RESPONSE_HEADER_BYTES, payload_len)?;
     Ok(Some(V2ResponseHeader {
-        request_id,
         status,
         payload_len,
         frame_len,
@@ -256,13 +242,6 @@ pub fn parse_v2_set_payload(payload: &[u8]) -> KvResult<V2SetPayload<'_>> {
     })
 }
 
-fn validate_request_id(request_id: u64) -> KvResult<()> {
-    if request_id == 0 {
-        return Err(KvError::ProtocolRequestIdZero);
-    }
-    Ok(())
-}
-
 fn validate_frame_len(header_len: usize, payload_len: usize) -> KvResult<usize> {
     let frame_len = header_len
         .checked_add(payload_len)
@@ -309,7 +288,7 @@ mod tests {
     #[test]
     fn direct_and_gateway_headers_are_stable_and_self_delimiting() {
         let mut direct = BytesMut::new();
-        append_v2_request_header(&mut direct, V2RequestMode::Direct, V2Opcode::Get, 7, 3)
+        append_v2_request_header(&mut direct, V2RequestMode::Direct, V2Opcode::Get, 3)
             .expect("direct header");
         direct.extend_from_slice(b"key");
         assert_eq!(direct[0], 0x01);
@@ -318,7 +297,6 @@ mod tests {
             .expect("complete header");
         assert_eq!(decoded.target, None);
         assert_eq!(decoded.opcode, V2Opcode::Get);
-        assert_eq!(decoded.request_id, 7);
         assert_eq!(decoded.payload_len, 3);
         assert_eq!(decoded.frame_len, V2_DIRECT_REQUEST_HEADER_BYTES + 3);
 
@@ -327,7 +305,6 @@ mod tests {
             &mut gateway,
             V2RequestMode::Gateway(EngineTarget::Warm),
             V2Opcode::Ping,
-            9,
             0,
         )
         .expect("gateway header");
@@ -342,14 +319,13 @@ mod tests {
     }
 
     #[test]
-    fn response_header_roundtrip_preserves_request_status_and_length() {
+    fn response_header_roundtrip_preserves_status_and_length() {
         let mut response = BytesMut::new();
-        append_v2_response_header(&mut response, 11, V2Status::Value, 5).expect("response header");
+        append_v2_response_header(&mut response, V2Status::Value, 5).expect("response header");
         response.extend_from_slice(b"value");
         let decoded = try_decode_v2_response_header(&response)
             .expect("decode response")
             .expect("complete response");
-        assert_eq!(decoded.request_id, 11);
         assert_eq!(decoded.status, V2Status::Value);
         assert_eq!(decoded.payload_len, 5);
         assert_eq!(decoded.frame_len, V2_RESPONSE_HEADER_BYTES + 5);
@@ -392,12 +368,15 @@ mod tests {
     #[test]
     fn malformed_or_oversized_v2_frames_fail_closed() {
         assert!(
-            try_decode_v2_request_header(&[0; 12], V2RequestMode::Direct)
-                .expect("partial")
-                .is_none()
+            try_decode_v2_request_header(
+                &[0; V2_DIRECT_REQUEST_HEADER_BYTES - 1],
+                V2RequestMode::Direct
+            )
+            .expect("partial")
+            .is_none()
         );
         assert!(
-            try_decode_v2_response_header(&[0; 12])
+            try_decode_v2_response_header(&[0; V2_RESPONSE_HEADER_BYTES - 1])
                 .expect("partial response")
                 .is_none()
         );
@@ -410,11 +389,8 @@ mod tests {
             Err(KvError::Protocol("unknown native v2 opcode"))
         ));
         bad[0] = V2Opcode::Get as u8;
-        bad[1..9].fill(0);
-        assert!(matches!(
-            try_decode_v2_request_header(&bad, V2RequestMode::Direct),
-            Err(KvError::ProtocolRequestIdZero)
-        ));
+        bad[1..].fill(0);
+        assert!(try_decode_v2_request_header(&bad, V2RequestMode::Direct).is_ok());
 
         let mut oversized = BytesMut::new();
         assert!(matches!(
@@ -422,7 +398,6 @@ mod tests {
                 &mut oversized,
                 V2RequestMode::Direct,
                 V2Opcode::Get,
-                1,
                 MAX_PROTOCOL_FRAME_BYTES
             ),
             Err(KvError::ProtocolPayloadTooLarge { .. })
@@ -441,8 +416,7 @@ mod tests {
         ));
 
         let mut unknown_status = [0_u8; V2_RESPONSE_HEADER_BYTES];
-        unknown_status[..8].copy_from_slice(&1_u64.to_le_bytes());
-        unknown_status[8] = 0x80;
+        unknown_status[0] = 0x80;
         assert!(matches!(
             try_decode_v2_response_header(&unknown_status),
             Err(KvError::Protocol("unknown native v2 response status"))
@@ -451,7 +425,6 @@ mod tests {
         let mut invalid_target = [0_u8; V2_GATEWAY_REQUEST_HEADER_BYTES];
         invalid_target[0] = 0;
         invalid_target[1] = V2Opcode::Ping as u8;
-        invalid_target[2..10].copy_from_slice(&1_u64.to_le_bytes());
         assert!(matches!(
             try_decode_v2_request_header(
                 &invalid_target,

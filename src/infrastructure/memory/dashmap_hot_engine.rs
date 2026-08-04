@@ -66,6 +66,7 @@ impl HotEngine {
         removed
     }
 
+    #[inline(always)]
     pub fn get_now(&self, key: &[u8]) -> KvResult<Option<EngineValue>> {
         self.lookup(key, true)
     }
@@ -104,6 +105,7 @@ impl HotEngine {
         }
     }
 
+    #[inline(always)]
     fn lookup(&self, key: &[u8], count_request: bool) -> KvResult<Option<EngineValue>> {
         self.validate_key(key)?;
         match self.cache.lookup(key, now_ms) {
@@ -227,6 +229,7 @@ impl HotEngine {
 
 impl KvEngine for HotEngine {
     const GET_FUTURES_CAN_YIELD: bool = false;
+    const GET_HAS_IMMEDIATE_PATH: bool = true;
     const SET_FUTURES_CAN_YIELD: bool = false;
     const DELETE_FUTURES_CAN_YIELD: bool = false;
     const EXISTS_FUTURES_CAN_YIELD: bool = false;
@@ -236,6 +239,11 @@ impl KvEngine for HotEngine {
         key: &'operation [u8],
     ) -> impl Future<Output = KvResult<Option<EngineValue>>> + Send + 'operation {
         std::future::ready(self.get_now(key))
+    }
+
+    #[inline(always)]
+    fn get_immediate(&mut self, key: &[u8]) -> KvResult<Option<EngineValue>> {
+        self.get_now(key)
     }
 
     fn set<'operation>(
@@ -291,6 +299,7 @@ impl KvEngine for HotEngine {
 
 const _: () = {
     assert!(!HotEngine::GET_FUTURES_CAN_YIELD);
+    assert!(HotEngine::GET_HAS_IMMEDIATE_PATH);
     assert!(!HotEngine::SET_FUTURES_CAN_YIELD);
     assert!(!HotEngine::DELETE_FUTURES_CAN_YIELD);
     assert!(!HotEngine::EXISTS_FUTURES_CAN_YIELD);

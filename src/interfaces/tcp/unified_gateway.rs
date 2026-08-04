@@ -131,7 +131,6 @@ impl GatewaySlot {
         &mut self,
         opcode: V2Opcode,
         payload: &[u8],
-        request_id: u64,
         output: &mut BytesMut,
     ) -> KvResult<()> {
         if self.client.is_none() {
@@ -143,7 +142,6 @@ impl GatewaySlot {
                 .ok_or(KvError::InvalidData("gateway slot has no client"))?,
             opcode,
             payload,
-            request_id,
             output,
         )
         .await;
@@ -219,7 +217,6 @@ impl GatewayPool {
         &self,
         opcode: V2Opcode,
         payload: &[u8],
-        request_id: u64,
         output: &mut BytesMut,
     ) -> KvResult<()> {
         let permit = match timeout(
@@ -230,13 +227,12 @@ impl GatewayPool {
         {
             Ok(Ok(permit)) => permit,
             Ok(Err(error)) => {
-                append_v2_error_response(output, request_id, &KvError::Message(error.to_string()))?;
+                append_v2_error_response(output, &KvError::Message(error.to_string()))?;
                 return Ok(());
             }
             Err(_) => {
                 append_v2_error_response(
                     output,
-                    request_id,
                     &KvError::RemoteEngine {
                         code:
                             crate::interfaces::dto::engine_messages::EngineErrorCode::BACKPRESSURE
@@ -258,7 +254,6 @@ impl GatewayPool {
             drop(permit);
             append_v2_error_response(
                 output,
-                request_id,
                 &KvError::InvalidData("gateway pool permit has no corresponding slot"),
             )?;
             return Ok(());
@@ -268,21 +263,16 @@ impl GatewayPool {
             drop(lease);
             append_v2_error_response(
                 output,
-                request_id,
                 &KvError::InvalidData("gateway pool slot index is outside the configured pool"),
             )?;
             return Ok(());
         };
-        let result = slot
-            .lock()
-            .await
-            .execute_v2(opcode, payload, request_id, output)
-            .await;
+        let result = slot.lock().await.execute_v2(opcode, payload, output).await;
         drop(lease);
         match result {
             Ok(()) => Ok(()),
             Err(error) => {
-                append_v2_error_response(output, request_id, &error)?;
+                append_v2_error_response(output, &error)?;
                 Ok(())
             }
         }
@@ -454,7 +444,7 @@ async fn run_gateway_connection(
         let response = context
             .pools
             .for_target(target)
-            .execute_v2(header.opcode, payload, header.request_id, &mut write_buffer)
+            .execute_v2(header.opcode, payload, &mut write_buffer)
             .await;
         response.map_err(io::Error::other)?;
         read_buffer.advance(header.frame_len);
@@ -509,27 +499,25 @@ async fn execute_v2_request(
     client: &mut EngineClient,
     opcode: V2Opcode,
     payload: &[u8],
-    request_id: u64,
     output: &mut BytesMut,
 ) -> KvResult<()> {
     let result = match opcode {
         V2Opcode::Ping => {
             require_empty_payload(payload)?;
             client.ping().await?;
-            append_v2_empty_response(output, request_id, V2Status::Ok)
+            append_v2_empty_response(output, V2Status::Ok)
         }
         V2Opcode::Get => match client.get_ref(payload).await? {
-            Some(value) => append_v2_response(output, request_id, V2Status::Value, &value),
-            None => append_v2_empty_response(output, request_id, V2Status::NotFound),
+            Some(value) => append_v2_response(output, V2Status::Value, &value),
+            None => append_v2_empty_response(output, V2Status::NotFound),
         },
         V2Opcode::Set => {
             let set = parse_v2_set_payload(payload)?;
             client.set_ref(set.key, set.value, set.ttl_ms).await?;
-            append_v2_empty_response(output, request_id, V2Status::Ok)
+            append_v2_empty_response(output, V2Status::Ok)
         }
         V2Opcode::Del => append_v2_empty_response(
             output,
-            request_id,
             if client.del_ref(payload).await? {
                 V2Status::True
             } else {
@@ -538,7 +526,6 @@ async fn execute_v2_request(
         ),
         V2Opcode::Exists => append_v2_empty_response(
             output,
-            request_id,
             if client.exists_ref(payload).await? {
                 V2Status::True
             } else {
@@ -548,11 +535,11 @@ async fn execute_v2_request(
         V2Opcode::Stats => {
             require_empty_payload(payload)?;
             let stats = client.stats().await?;
-            append_v2_stats_response(output, request_id, stats.hits, stats.misses, stats.items)
+            append_v2_stats_response(output, stats.hits, stats.misses, stats.items)
         }
         V2Opcode::DetailedStats => {
             require_empty_payload(payload)?;
-            append_v2_detailed_stats_response(output, request_id, &client.detailed_stats().await?)
+            append_v2_detailed_stats_response(output, &client.detailed_stats().await?)
         }
     };
     result.map(|_| ())
@@ -620,7 +607,7 @@ mod tests {
     use crate::shared::engine_target::EngineTarget;
     use crate::shared::error::KvError;
 
-    async fn receive_ping(stream: &mut TcpStream, read_buffer: &mut BytesMut) -> io::Result<u64> {
+    async fn receive_ping(stream: &mut TcpStream, read_buffer: &mut BytesMut) -> io::Result<()> {
         loop {
             if let Some(header) = try_decode_v2_request_header(read_buffer, V2RequestMode::Direct)
                 .map_err(io::Error::other)?
@@ -633,7 +620,7 @@ mod tests {
                     return Err(io::Error::other("unexpected native v2 backend request"));
                 }
                 read_buffer.advance(header.frame_len);
-                return Ok(header.request_id);
+                return Ok(());
             }
             if stream.read_buf(read_buffer).await? == 0 {
                 return Err(io::Error::other("gateway backend connection closed"));
@@ -641,14 +628,9 @@ mod tests {
         }
     }
 
-    async fn send_pong(
-        stream: &mut TcpStream,
-        request_id: u64,
-        response_frame: &mut BytesMut,
-    ) -> io::Result<()> {
+    async fn send_pong(stream: &mut TcpStream, response_frame: &mut BytesMut) -> io::Result<()> {
         response_frame.clear();
-        append_v2_empty_response(response_frame, request_id, V2Status::Ok)
-            .map_err(io::Error::other)?;
+        append_v2_empty_response(response_frame, V2Status::Ok).map_err(io::Error::other)?;
         stream.write_all(response_frame).await
     }
 
@@ -672,7 +654,7 @@ mod tests {
             let (mut stream, peer) = listener.accept().await?;
             let mut read_buffer = BytesMut::with_capacity(V2_DIRECT_REQUEST_HEADER_BYTES);
             let mut response_frame = BytesMut::new();
-            let first_request_id = receive_ping(&mut stream, &mut read_buffer).await?;
+            receive_ping(&mut stream, &mut read_buffer).await?;
             started_tx.send(()).map_err(|()| {
                 io::Error::other(format!(
                     "gateway saturation observer for backend {peer} was dropped"
@@ -681,10 +663,10 @@ mod tests {
             release_rx.await.map_err(|error| {
                 io::Error::other(format!("gateway release signal failed: {error}"))
             })?;
-            send_pong(&mut stream, first_request_id, &mut response_frame).await?;
+            send_pong(&mut stream, &mut response_frame).await?;
 
-            let second_request_id = receive_ping(&mut stream, &mut read_buffer).await?;
-            send_pong(&mut stream, second_request_id, &mut response_frame).await?;
+            receive_ping(&mut stream, &mut read_buffer).await?;
+            send_pong(&mut stream, &mut response_frame).await?;
             Ok::<(), io::Error>(())
         });
 
@@ -701,15 +683,14 @@ mod tests {
         let first = tokio::spawn(async move {
             let mut output = BytesMut::new();
             first_pool
-                .execute_v2(V2Opcode::Ping, &[], 1, &mut output)
+                .execute_v2(V2Opcode::Ping, &[], &mut output)
                 .await?;
             Ok::<BytesMut, KvError>(output)
         });
         started_rx.await?;
 
         let mut saturated = BytesMut::new();
-        pool.execute_v2(V2Opcode::Ping, &[], 2, &mut saturated)
-            .await?;
+        pool.execute_v2(V2Opcode::Ping, &[], &mut saturated).await?;
         let (status, payload) = decode_response(&saturated)?;
         assert_eq!(status, V2Status::Error);
         assert!(matches!(
@@ -724,7 +705,7 @@ mod tests {
             .map_err(|()| io::Error::other("gateway held request ended before release"))?;
         assert_eq!(decode_response(&first.await??)?.0, V2Status::Ok);
         let mut reused = BytesMut::new();
-        pool.execute_v2(V2Opcode::Ping, &[], 3, &mut reused).await?;
+        pool.execute_v2(V2Opcode::Ping, &[], &mut reused).await?;
         assert_eq!(decode_response(&reused)?.0, V2Status::Ok);
         backend.await??;
         Ok(())

@@ -451,12 +451,7 @@ async fn durable_ack_survives_sigkill_and_replay() -> Result<(), Box<dyn std::er
     let logical_path = dir.path().join("crash.log");
     let current_exe = std::env::current_exe()?;
     let mut child = Command::new(current_exe)
-        .args([
-            "--ignored",
-            "--exact",
-            "durable_crash_writer_child",
-            "--nocapture",
-        ])
+        .args(["--exact", "durable_crash_writer_child", "--nocapture"])
         .env("ULTRA_KV_FASE2_CRASH_PATH", &logical_path)
         .stdout(Stdio::piped())
         .spawn()?;
@@ -489,7 +484,6 @@ async fn durable_ack_survives_sigkill_and_replay() -> Result<(), Box<dyn std::er
 }
 
 #[tokio::test]
-#[ignore = "subprocess fixture used by durable_ack_survives_sigkill_and_replay"]
 async fn durable_crash_writer_child() -> Result<(), Box<dyn std::error::Error>> {
     let Ok(path) = std::env::var("ULTRA_KV_FASE2_CRASH_PATH") else {
         return Ok(());

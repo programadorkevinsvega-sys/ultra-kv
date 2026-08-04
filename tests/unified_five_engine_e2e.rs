@@ -82,6 +82,7 @@ fn pipeline(
 
 fn tcp_config() -> TcpServerConfig {
     TcpServerConfig {
+        listener_count: 1,
         max_connections: 64,
         max_frame_bytes: 1024 * 1024,
         idle_timeout: Duration::from_secs(5),

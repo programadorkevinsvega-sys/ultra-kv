@@ -1,5 +1,6 @@
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
+use foldhash::fast::RandomState;
 
 use crate::shared::atomic::AlignedAtomicU64;
 use crate::shared::capacity::estimated_cache_entry_bytes;
@@ -18,7 +19,7 @@ pub(super) enum HotAdmissionLimit {
 }
 
 #[repr(align(64))]
-struct AlignedDashMap(DashMap<PackedHotKey, ()>);
+struct AlignedDashMap(DashMap<PackedHotKey, (), RandomState>);
 
 pub(super) struct DashMapHotStore {
     records: AlignedDashMap,
@@ -34,7 +35,10 @@ impl DashMapHotStore {
         let shard_amount =
             hot_shard_amount(std::thread::available_parallelism().map_or(1, usize::from));
         Self {
-            records: AlignedDashMap(DashMap::with_shard_amount(shard_amount)),
+            records: AlignedDashMap(DashMap::with_hasher_and_shard_amount(
+                RandomState::default(),
+                shard_amount,
+            )),
             resident_entries: AlignedAtomicU64::new(0),
             resident_bytes: AlignedAtomicU64::new(0),
             ttl_records: AlignedAtomicU64::new(0),

@@ -10,7 +10,7 @@ use wincode::{ReadResult, SchemaRead, SchemaWrite, WriteResult};
 
 use crate::application::use_cases::EngineStats;
 use crate::domain::entities::storage::StorageClass;
-use crate::shared::error::KvResult;
+use crate::shared::error::{KvError, KvResult};
 use crate::shared::packed_hot_value::PackedHotValue;
 
 #[derive(Clone)]
@@ -144,6 +144,7 @@ pub trait KvEngine {
     /// observed at an await point. Socket read/write deadlines remain enforced
     /// independently for every engine.
     const GET_FUTURES_CAN_YIELD: bool = true;
+    const GET_HAS_IMMEDIATE_PATH: bool = false;
     const SET_FUTURES_CAN_YIELD: bool = true;
     const DELETE_FUTURES_CAN_YIELD: bool = true;
     const EXISTS_FUTURES_CAN_YIELD: bool = true;
@@ -152,6 +153,16 @@ pub trait KvEngine {
         &'operation mut self,
         key: &'operation [u8],
     ) -> impl Future<Output = KvResult<Option<EngineValue>>> + Send + 'operation;
+
+    /// Executes GET synchronously when `GET_HAS_IMMEDIATE_PATH` is true.
+    ///
+    /// This keeps the targeted HOT wire path free of future construction while
+    /// preserving the asynchronous contract required by storage-backed engines.
+    fn get_immediate(&mut self, _key: &[u8]) -> KvResult<Option<EngineValue>> {
+        Err(KvError::InvalidData(
+            "engine advertised no immediate GET implementation",
+        ))
+    }
 
     fn set<'operation>(
         &'operation mut self,

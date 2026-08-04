@@ -159,6 +159,7 @@ impl Drop for RunningServer {
 
 fn tcp_config() -> TcpServerConfig {
     TcpServerConfig {
+        listener_count: 1,
         max_connections: 64,
         max_frame_bytes: 8 * 1024 * 1024,
         idle_timeout: Duration::from_secs(5),
@@ -250,14 +251,13 @@ async fn malformed_v2_payload_returns_typed_error_and_preserves_connection()
     let mut stream = TcpStream::connect(&server.addr).await?;
 
     let mut request = BytesMut::new();
-    append_v2_request_header(&mut request, V2RequestMode::Direct, V2Opcode::Ping, 1, 1)?;
+    append_v2_request_header(&mut request, V2RequestMode::Direct, V2Opcode::Ping, 1)?;
     request.extend_from_slice(&[0xff]);
     stream.write_all(&request).await?;
 
     let mut response_header = [0_u8; V2_RESPONSE_HEADER_BYTES];
     stream.read_exact(&mut response_header).await?;
     let response = try_decode_v2_response_header(&response_header)?.ok_or("missing V2 header")?;
-    assert_eq!(response.request_id, 1);
     assert_eq!(response.status, V2Status::Error);
     let mut error_payload = vec![0_u8; response.payload_len];
     stream.read_exact(&mut error_payload).await?;
@@ -267,11 +267,10 @@ async fn malformed_v2_payload_returns_typed_error_and_preserves_connection()
     ));
 
     request.clear();
-    append_v2_request_header(&mut request, V2RequestMode::Direct, V2Opcode::Ping, 2, 0)?;
+    append_v2_request_header(&mut request, V2RequestMode::Direct, V2Opcode::Ping, 0)?;
     stream.write_all(&request).await?;
     stream.read_exact(&mut response_header).await?;
     let response = try_decode_v2_response_header(&response_header)?.ok_or("missing V2 header")?;
-    assert_eq!(response.request_id, 2);
     assert_eq!(response.status, V2Status::Ok);
     assert_eq!(response.payload_len, 0);
 
@@ -353,7 +352,7 @@ async fn oversized_frame_closes_only_the_offending_connection()
     let server = RunningServer::start(64, 64, 1_000, config).await?;
     let mut stream = TcpStream::connect(&server.addr).await?;
     let mut header = BytesMut::new();
-    append_v2_request_header(&mut header, V2RequestMode::Direct, V2Opcode::Get, 1, 257)?;
+    append_v2_request_header(&mut header, V2RequestMode::Direct, V2Opcode::Get, 257)?;
     stream.write_all(&header).await?;
 
     server.wait_for(|stats| stats.protocol_errors == 1).await?;

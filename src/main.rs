@@ -84,7 +84,7 @@ async fn run_bitcask_benchmark_runtime() -> Result<(), Box<dyn std::error::Error
         &config.bind_addr,
         app.engine.clone(),
         target,
-        tcp_config(&config, false),
+        tcp_config(&config, false)?,
     )
     .await?;
     let server_result = server
@@ -233,6 +233,7 @@ async fn run_hot_runtime() -> Result<(), Box<dyn std::error::Error>> {
 
     let engine = HotEngine::new(config.engine_config())?;
     let tcp_config = TcpServerConfig {
+        listener_count: runtime_listener_count()?,
         max_connections: config.tcp_max_connections,
         max_frame_bytes: config.tcp_max_frame_bytes,
         idle_timeout: Duration::from_millis(config.tcp_idle_timeout_ms),
@@ -308,7 +309,7 @@ async fn run_warm_runtime() -> Result<(), Box<dyn std::error::Error>> {
         &config.bind_addr,
         app.engine.clone(),
         EngineTarget::Warm,
-        tcp_config(&config, external_telemetry_enabled),
+        tcp_config(&config, external_telemetry_enabled)?,
     )
     .await?;
     let server_result = server
@@ -338,7 +339,7 @@ async fn run_cold_runtime() -> Result<(), Box<dyn std::error::Error>> {
         &config.bind_addr,
         app.engine.clone(),
         EngineTarget::Cold,
-        tcp_config(&config, external_telemetry_enabled),
+        tcp_config(&config, external_telemetry_enabled)?,
     )
     .await?;
     let server_result = server
@@ -368,7 +369,7 @@ async fn run_persistent_runtime() -> Result<(), Box<dyn std::error::Error>> {
         &config.bind_addr,
         app.engine.clone(),
         EngineTarget::Persistent,
-        tcp_config(&config, external_telemetry_enabled),
+        tcp_config(&config, external_telemetry_enabled)?,
     )
     .await?;
     let server_result = server
@@ -407,28 +408,28 @@ async fn run_all_runtime() -> Result<(), Box<dyn std::error::Error>> {
         &hot_config.bind_addr,
         hot_engine.clone(),
         EngineTarget::Hot,
-        hot_tcp_config(&hot_config, external_telemetry_enabled),
+        hot_tcp_config(&hot_config, external_telemetry_enabled)?,
     )
     .await?;
     let warm_server = TcpKvServer::bind_with_config(
         &warm_config.bind_addr,
         warm_app.engine.clone(),
         EngineTarget::Warm,
-        tcp_config(&warm_config, external_telemetry_enabled),
+        tcp_config(&warm_config, external_telemetry_enabled)?,
     )
     .await?;
     let cold_server = TcpKvServer::bind_with_config(
         &cold_config.bind_addr,
         cold_app.engine.clone(),
         EngineTarget::Cold,
-        tcp_config(&cold_config, external_telemetry_enabled),
+        tcp_config(&cold_config, external_telemetry_enabled)?,
     )
     .await?;
     let persistent_server = TcpKvServer::bind_with_config(
         &persistent_config.bind_addr,
         persistent_app.engine.clone(),
         EngineTarget::Persistent,
-        tcp_config(&persistent_config, external_telemetry_enabled),
+        tcp_config(&persistent_config, external_telemetry_enabled)?,
     )
     .await?;
     let gateway = UnifiedGateway::bind(UnifiedGatewayConfig::from_env()?).await?;
@@ -551,8 +552,12 @@ async fn supervise_servers(
     first_result
 }
 
-fn tcp_config(config: &ServerConfig, external_telemetry_enabled: bool) -> TcpServerConfig {
-    TcpServerConfig {
+fn tcp_config(
+    config: &ServerConfig,
+    external_telemetry_enabled: bool,
+) -> KvResult<TcpServerConfig> {
+    Ok(TcpServerConfig {
+        listener_count: runtime_listener_count()?,
         max_connections: config.tcp_max_connections,
         max_frame_bytes: config.tcp_max_frame_bytes,
         idle_timeout: Duration::from_millis(config.tcp_idle_timeout_ms),
@@ -564,11 +569,15 @@ fn tcp_config(config: &ServerConfig, external_telemetry_enabled: bool) -> TcpSer
         busy_poll_duration: Duration::from_micros(config.tcp_busy_poll_micros),
         metrics_enabled: config.metrics_enabled,
         external_telemetry_enabled,
-    }
+    })
 }
 
-fn hot_tcp_config(config: &HotServerConfig, external_telemetry_enabled: bool) -> TcpServerConfig {
-    TcpServerConfig {
+fn hot_tcp_config(
+    config: &HotServerConfig,
+    external_telemetry_enabled: bool,
+) -> KvResult<TcpServerConfig> {
+    Ok(TcpServerConfig {
+        listener_count: runtime_listener_count()?,
         max_connections: config.tcp_max_connections,
         max_frame_bytes: config.tcp_max_frame_bytes,
         idle_timeout: Duration::from_millis(config.tcp_idle_timeout_ms),
@@ -580,7 +589,12 @@ fn hot_tcp_config(config: &HotServerConfig, external_telemetry_enabled: bool) ->
         busy_poll_duration: Duration::from_micros(config.tcp_busy_poll_micros),
         metrics_enabled: config.metrics_enabled,
         external_telemetry_enabled,
-    }
+    })
+}
+
+fn runtime_listener_count() -> KvResult<usize> {
+    let allowed_cpus = allowed_logical_cpu_ids().map_err(KvError::from)?;
+    RuntimeWorkerThreads::from_env()?.resolve_for_allowed(&allowed_cpus)
 }
 
 async fn run_hot_ttl_sweeper(
