@@ -1,12 +1,12 @@
 # ROADMAP_01 - UltraKV Hybrid Storage Engine (Rust)
 
 Estado del documento: FUENTE DE VERDAD TECNICA  
-Ultima auditoria: 2026-07-29  
+Ultima auditoria: 2026-08-08
 Alcance actual: motor KV single-node con dos runtimes RAM oficiales, Bitcask,
-TCP nativo, SDK y benchmarks.
+TCP nativo v2-only, SDK y benchmarks.
 
-Bloqueo actual: Fase 5 no puede continuar hasta cerrar
-`roadmap/fase_pre5_recertificacion_cierre.md`.
+Bloqueo actual: Fase 5 no puede declararse cerrada ni pasar a release hasta
+cerrar `roadmap/fase_pre5_recertificacion_cierre.md`.
 
 ## 1. Objetivo
 
@@ -28,6 +28,26 @@ presentes; ningun objetivo futuro se declara implementado por anticipado.
 Una fase cerrada puede mantener mejoras compatibles. Solo se reabre si falla
 una garantia que pertenecia expresamente a su alcance.
 
+## Actualizacion 2026-08-08
+
+Estado funcional nuevo ya integrado:
+
+- Native TCP v1 fue retirado del alcance activo. El contrato nativo canonico es
+  Native v2 directo/gateway segun ADR 0003 y ADR 0012.
+- Native v2 no usa magic, version, flags, CRC, Wincode ni `request_id` por
+  frame. Endpoint directo: request `opcode:u8 | payload_len:u32-le | payload`;
+  gateway: `target:u8 | opcode:u8 | payload_len:u32-le | payload`; response:
+  `status:u8 | payload_len:u32-le | payload`.
+- HOT vuelve a ser exclusivamente DashMap en `main`. El experimento SCC queda
+  descartado para el estado actual por peor RSS y sin ventaja sostenida.
+- El SDK Rust, benchmark y servidor usan Native v2 como contrato nativo unico.
+
+Implementado al 100% en alcance funcional actual: eliminacion de v1 nativo,
+configuracion `ULTRA_KV_TCP_V2_*`, path HOT v2 directo, benchmark schema 13 y
+SDK Rust v2 funcional. Incompleto para cierre de producto: recertificacion
+pre-Fase 5, cobertura canonica vigente, mutation/soak globales, observabilidad
+E2E, seguridad de red, release SDK y SDK Node con paridad completa.
+
 ## 3. Estado ejecutivo
 
 | Fase | Estado | Implementado | Falta principal |
@@ -39,15 +59,15 @@ una garantia que pertenecia expresamente a su alcance.
 | 4 - Policy Engine | IMPLEMENTADA, NO RECERTIFICADA | Policy, HOT/WARM/COLD/PERSISTENT, matriz 4x4 y alertas locales | Mutation vigente, OTEL y gate pre-Fase 5 |
 | 4.1 - Escritura | IMPLEMENTADA, NO RECERTIFICADA | Pipeline, backpressure, recovery, POSIX, io_uring/O_DIRECT, pools y cobertura total | Soak, OTEL y gate pre-Fase 5 |
 | Pre-5 - Recertificacion | EN IMPLEMENTACION; BLOQUEANTE | Baseline previo full 100%; Miri/chaos/DR/alertas verdes | Recertificar el alcance multi-engine actual, E2E, seguridad, mutation, soak, gates historicos y gate global |
-| 5 - SDK Rust | BLOQUEADA | Cliente async de una conexion | Cerrar recertificacion pre-Fase 5 antes de continuar |
-| 5.1 - Gateways | NO INICIADA | Especificacion RESP + Native | Command Layer, parsers, auth y contratos |
+| 5 - SDK Rust | IMPLEMENTADA FUNCIONALMENTE, NO RECERTIFICADA | SDK Rust v2 direct/unified, pools por motor, cliente sharded y benchmark integrado | API release, docs, observabilidad SDK/gateway, recertificacion pre-Fase 5 y SDK Node completo |
+| 5.1 - Gateways | PARCIAL | Native v2-only listo como contrato nativo; gateway unificado stateless funcional | Command Layer publico, RESP, auth, TLS, rate limiting, health/readiness y contratos externos |
 | 6 - Performance | EN PROGRESO PARCIAL | Criterion, allocation tests, framework comparativo | Runner unico y comparacion mismo protocolo |
 | 7 - Cluster | NO INICIADA | Requisitos iniciales | Node identity, VPC-only, shard map, routing, replicacion, rebalancing y fabric distribuido |
 | 8 - Release base | NO INICIADA | Checklist definido | Cerrar todos los gates de produccion single-node |
 | 9 - Document DB | NO INICIADA | Requisitos incorporados desde prompts | Collections, documentos, modos, indices, queries y optimizer |
 | 10 - Realtime DB | NO INICIADA | Requisitos incorporados desde prompts | Event bus, subscriptions, WebSocket/streaming, replay, presence y ordering |
 | 11 - Analytics/OLAP | NO INICIADA | Requisitos incorporados desde prompts | Ingestion, aggregations, materialized views, streaming windows, DSL y columnar |
-| 12 - Redis Parity selectiva | NO INICIADA | Requisitos incorporados desde `promt/Roadmap09.md` | ADRs de producto, contrato publico, comandos RESP v1, hashes/sorted sets, ACL granular y exclusiones |
+| 12 - Redis Parity selectiva | NO INICIADA | Requisitos incorporados desde `promt/Roadmap09.md` | ADRs de producto, contrato publico, subconjunto RESP inicial, hashes/sorted sets, ACL granular y exclusiones |
 
 ## 4. Madurez real del producto
 
@@ -165,14 +185,16 @@ Command Layer y del motor KV; no duplican parsers, seguridad ni durabilidad.
 ### P2 - Seguridad y producto
 
 1. Crear Command Layer independiente del transporte.
-2. Implementar RESP y Native v2 sobre el mismo estado.
-3. Agregar autenticacion, version/capability handshake y CRC de frame.
+2. Implementar RESP sobre el mismo Command Layer que consume Native v2.
+3. Agregar autenticacion, capability handshake externo y TLS donde aplique,
+   sin reintroducir CRC ni versionado por frame nativo.
 4. Definir TLS, rate limiting y cuotas por identidad autenticada.
 5. Implementar SDK con pool, retries, reconexion y observabilidad.
 6. Formalizar Document DB, Realtime DB y Analytics como capas posteriores, no
    como cambios implicitos dentro del KV core.
 7. Formalizar paridad selectiva con Redis para evitar scope creep: comandos
-   RESP soportados, estructuras core, ACL/rate limiting y exclusiones v1.
+   RESP soportados, estructuras core, ACL/rate limiting y exclusiones del
+   release inicial.
 
 ## 8. Plan por fases
 
@@ -454,8 +476,8 @@ Ya existe:
 
 - `UltraKvClient` con `hot`, `shared_nothing`, `warm`, `cold` y `persistent`.
 - Cinco pools persistentes bounded, cancel-safe y con timeout tipado.
-- Contrato Native v2 con destino y `request_id`, validación estricta de correlación y
-  errores tipados.
+- Contrato Native v2-only: endpoint directo de 5 bytes, gateway de 6 bytes,
+  respuestas ordenadas por conexion y errores tipados.
 - Endpoints Native v2 independientes para los cinco motores.
 - HotEngine y SharedNothingEngine RAM-only con targets y topologías distintas.
 - Shared-Nothing sirve el mismo protocolo Native v2 sin selector de versión.
@@ -473,18 +495,19 @@ Pendiente:
 
 - Health/readiness y estado degraded por destino en el gateway.
 - RED/USE para pools SDK/gateway, tracing y caos de backend aislado.
-- Compatibilidad con handshake Native v2.
+- Health/readiness y, si se requiere, handshake externo de capacidades sin
+  cambiar el frame Native v2.
 - Ejecutar cobertura canónica vigente, mutation MI.3-MI.7, fuzz, Miri/Loom,
   recovery, soak NVMe y comparación de overhead directo/unificado.
 
-### Fase 5.1 - Dual Protocol Gateway obligatorio
+### Fase 5.1 - Gateway publico y seguridad
 
-Estado: NO INICIADA
+Estado: PARCIAL
 
 Puertos por defecto:
 
 - RESP: `6379`, configurable con `ULTRA_KV_RESP_BIND_ADDR`.
-- Native: `7380`, configurable con `ULTRA_KV_NATIVE_BIND_ADDR`.
+- Native v2: endpoints directos por motor y gateway unificado existentes.
 
 Comandos comunes minimos:
 
@@ -498,11 +521,16 @@ RESP:
 
 Native v2:
 
-- Header: `version`, `opcode`, `flags`, `request_id`, `key_len`, `value_len`.
-- Payload + attrs TLV/map binario + CRC obligatorio.
-- Handshake previo: version, capabilities y autenticacion.
-- Capacidades negociables: compression y encryption.
-- SET avanzado en una operacion con attrs:
+- Contrato activo ya implementado: direct request
+  `opcode:u8 | payload_len:u32-le | payload`, gateway request
+  `target:u8 | opcode:u8 | payload_len:u32-le | payload`, response
+  `status:u8 | payload_len:u32-le | payload`.
+- No hay `request_id`, CRC, magic, version ni Wincode en el frame activo.
+- Las respuestas se correlacionan por orden estricto dentro de cada conexion.
+- Cualquier negociacion de capacidades/auth debe vivir antes o encima del
+  contrato v2, no dentro de cada frame.
+- SET avanzado con attrs queda pendiente en Command Layer futuro, no en el
+  frame v2 actual:
   `storage`, `ttl`, `compression`, `encrypt`, `replicas`, `priority`.
 
 Seguridad minima:
@@ -516,7 +544,8 @@ Seguridad minima:
 Contract tests:
 
 - RESP y Native producen el mismo estado mediante el mismo Command Layer.
-- Version no soportada, auth invalida, capability mismatch y CRC invalido.
+- Auth invalida, capability mismatch, target/opcode invalido, limites de frame
+  y payload corrupto.
 - Fuzzing de ambos parsers sin panic ni asignaciones no acotadas.
 
 ### Fase 6 - Concurrencia, observabilidad y performance
@@ -708,7 +737,7 @@ Entregables:
   tecnico de Fase 5.1 y a revision legal/comercial.
 - Documento publico de durabilidad por clave para HOT/WARM/COLD/PERSISTENT:
   garantias, ventanas de perdida, ACK y eleccion por operacion.
-- Lista cerrada del subconjunto RESP v1: strings, expiracion e introspection
+- Lista cerrada del subconjunto RESP inicial: strings, expiracion e introspection
   basica (`PING`, `INFO`, `COMMAND`) antes de agregar estructuras nuevas.
 - ADR de alcance: se priorizan hashes y sorted sets; se excluye paridad total.
 
@@ -756,11 +785,11 @@ Gates minimos: `acl_denies_command_outside_granted_pattern`,
 `rate_limiter_rejects_deterministically_under_window_pressure`,
 `rate_limiter_never_uses_sleep_for_synchronization` y fuzz de patrones ACL.
 
-#### 12.D - Backlog explicito fuera de alcance v1
+#### 12.D - Backlog explicito fuera del release RESP inicial
 
 Estado: NO INICIADA DOCUMENTAL
 
-Excluido en v1 salvo ADR nuevo con demanda real:
+Excluido del release RESP inicial salvo ADR nuevo con demanda real:
 
 - Lua scripting/functions.
 - Pub/Sub.
@@ -831,11 +860,12 @@ incluye compatibilidad Redis y seguridad de producto.
 2. Ejecutar cobertura y mutation focal de MI.3-MI.7 con el alcance vigente.
 3. Completar recovery/chaos y soak NVMe de WARM/COLD/PERSISTENT.
 4. Versionar el frame Bitcask y crear exportación/importación explícita MI.8.
-5. RESP + Native v2 con autenticacion, limites y handshake.
+5. RESP, auth, TLS, limites y health/readiness encima del contrato Native
+   v2-only.
 6. Unificar benchmarks y ejecutar comparaciones direct/unified y RESP justas.
 7. Repetir gates globales de Fase 4/4.1 y recertificación MI.9.
 8. Hardening de release single-node.
-9. Fase 12 Redis Parity selectiva: ADRs de producto, RESP v1 cerrado,
+9. Fase 12 Redis Parity selectiva: ADRs de producto, subconjunto RESP inicial,
    hashes/sorted sets, ACL granular, rate limiting y backlog excluido.
 10. Fase 7.A-G cluster: node identity, VPC-only, shard map, routing, RPC,
    replication/failover, rebalancing y unified memory fabric.

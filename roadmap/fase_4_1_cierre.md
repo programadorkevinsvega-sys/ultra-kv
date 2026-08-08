@@ -6,6 +6,21 @@ Ultima auditoria: 2026-07-30  \
 Objetivo: implementar persistencia WARM asincrona, bounded y observable, mas
 un backend Linux `io_uring`/`O_DIRECT` verificable y con fallback controlado.
 
+## Actualizacion 2026-08-08
+
+El pipeline WARM y los backends POSIX/io_uring siguen funcionales. El benchmark
+actual usa Native v2-only y schema 13 para reportar throughput, p99, CPU/RAM,
+ops/core, contexto y PMU opcional.
+
+Estado actual:
+
+- 100% implementado en alcance funcional: pipeline bounded, batching
+  adaptativo, rollback, recovery local, POSIX, io_uring/O_DIRECT y fallback
+  configurado.
+- Incompleto para cierre vigente: soak mayor que RAM, comparacion
+  POSIX/io_uring vigente, mutation/coverage actual, overhead OTEL y gate global
+  pre-Fase 5.
+
 ## 1) Estado de partida auditado
 
 Ya existe en el pipeline y Bitcask:

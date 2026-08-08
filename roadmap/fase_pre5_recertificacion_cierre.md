@@ -7,13 +7,36 @@ Inicio: 2026-07-28
 Alcance: todo el codigo y comportamiento creado en Fases 0, 1, 2, 3, 4 y
 4.1.
 
+## Actualizacion 2026-08-08
+
+La recertificacion pre-Fase 5 ahora tambien debe cubrir el alcance posterior:
+motores independientes, SDK Rust v2, gateway unificado, Native TCP v2-only,
+benchmark schema 13 y retirada completa de Native TCP v1.
+
+Completado funcionalmente:
+
+- Servidor, SDK Rust y benchmark usan Native v2-only.
+- Configuracion nativa activa migrada a `ULTRA_KV_TCP_V2_*`.
+- HOT principal vuelve a DashMap; SCC queda fuera de `main`.
+- Verificacion local del cambio v2-only: `cargo check`, `cargo test
+  --workspace`, Clippy estricto y `cargo build --release --locked` en verde
+  con endpoints remotos neutralizados durante tests.
+
+Sigue bloqueante:
+
+- Cobertura canonica full del alcance actual.
+- Mutation/fuzz/soak vigentes, incluyendo 4.D y MI.3-MI.7.
+- Observabilidad E2E y medicion de overhead full.
+- Seguridad de red, auth/TLS/rate limiting y health/readiness.
+- Evidencia inmutable actualizada para todos los gates historicos y globales.
+
 ## Objetivo
 
 Recertificar el motor existente bajo la politica obligatoria de
-`roadmap/testing_observabilidad_backend_gaps.md`. Fase 5 no puede comenzar y
-ninguna fase historica puede declararse cerrada mientras falte trazabilidad,
-cobertura estructural total, testing aplicable, telemetria operacional o
-evidencia verde.
+`roadmap/testing_observabilidad_backend_gaps.md`. Fase 5 no puede declararse
+cerrada ni pasar a release, y ninguna fase historica puede declararse cerrada
+mientras falte trazabilidad, cobertura estructural total, testing aplicable,
+telemetria operacional o evidencia verde.
 
 La implementacion existente se conserva. Lo que se retira temporalmente es su
 certificacion de cierre bajo el estandar nuevo.

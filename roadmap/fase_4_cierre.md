@@ -6,6 +6,20 @@ Ultima auditoria: 2026-07-29  \
 Objetivo: cerrar al 100% la semantica HOT/WARM/COLD/PERSISTENT sin confundir
 este alcance con seguridad de red o release production-ready.
 
+## Actualizacion 2026-08-08
+
+La semantica por clase sigue implementada funcionalmente. Native v2-only no
+cambia el contrato de storage; solo elimina la ruta nativa v1 y fija el
+transporte activo para servidor, SDK y benchmark.
+
+Estado actual:
+
+- 100% implementado en alcance funcional: policy declarativa,
+  HOT/WARM/COLD/PERSISTENT, matriz 4x4, ACK por clase, rollback y telemetria
+  local.
+- Incompleto para cierre vigente: repetir mutation 4.D a cero sobrevivientes,
+  coverage canonica del alcance actual, OTEL E2E y gate global pre-Fase 5.
+
 ## 1) Estado de partida auditado
 
 Ya existe:

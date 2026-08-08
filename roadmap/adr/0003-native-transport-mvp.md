@@ -3,6 +3,9 @@
 Status: Accepted and amended  
 Date: 2026-07-26; amended 2026-08-03
 
+Amendment 2026-08-08: ADR 0012 convierte Native v2 en el unico contrato TCP
+nativo activo y retira Native TCP v1 del alcance vigente.
+
 ## Context
 
 The native transport must keep protocol adaptation smaller than RESP and must

@@ -1,7 +1,7 @@
 # Gaps de Testing y Observabilidad Backend
 
 Fuente auditada: `doc/test/testing-observabilidad-backend-guia.md`.
-Fecha de ultima actualizacion: 2026-07-29.
+Fecha de ultima actualizacion: 2026-08-08.
 
 Este documento registra lo que UltraKV no cubre al 100% o no tiene
 implementacion real frente a la guia backend. La base KV single-node ya tiene
@@ -25,6 +25,17 @@ autoriza a declarar cumplimiento ni cierre de fase.
 
 ## Resumen Ejecutivo
 
+- Actualizacion 2026-08-08: Native TCP v1 fue retirado del contrato activo.
+  Servidor, SDK Rust y benchmark usan Native v2-only; los nombres de
+  configuracion activos son `ULTRA_KV_TCP_V2_*`.
+- La ultima verificacion local del cambio v2-only ejecuto `cargo check`,
+  `cargo test --workspace`, Clippy estricto y `cargo build --release --locked`
+  en verde con endpoints de benchmark remotos neutralizados para no contaminar
+  tests locales. Eso no sustituye la recertificacion full ni cobertura
+  canonica.
+- La politica vigente no acepta pruebas ignoradas como cierre. Cualquier
+  fixture historica ignorada queda como dato historico, no como evidencia de
+  cierre actual.
 - El stack OTEL/Prometheus/Tempo/Loki/Alloy/Pyroscope/Grafana y la
   instrumentacion Rust ya estan implementados; el gate de configuracion esta
   verde, pero falta ejecutar y conservar la prueba Docker end-to-end.
@@ -58,12 +69,12 @@ autoriza a declarar cumplimiento ni cierre de fase.
 | 1.2 Integracion | Parcial alta single-node/TCP/disk y config OTEL. | Ejecutar exportacion end-to-end; luego integrar gateways, RESP, cluster y servicios futuros. | Pre-5, 5, 5.1, 7 |
 | 1.3 Property-based | Parcial. Hay `proptest` en parser, almacenamiento y politicas. | Propiedades para RESP, auth, ACL, cluster, realtime, documentos y analytics. | 5.1, 7, 9-11 |
 | 1.4 Idempotency/replay | Parcial alta en Bitcask/WARM. | Idempotency por request/command externo, eventos, SDK retries y realtime. | 5, 5.1, 10 |
-| 1.5 Snapshot | Parcial. Hay snapshots de contrato nativo. | Snapshots de RESP, API publica, SDK y formatos operativos versionados. | 5, 5.1 |
+| 1.5 Snapshot | Parcial. Hay snapshots de contrato nativo v2. | Snapshots de RESP, API publica, SDK Node y formatos operativos versionados. | 5, 5.1 |
 | 1.6 Loom/concurrencia | Parcial. Hay cobertura de atomics y pipeline WARM. | Modelar rutas nuevas: auth/rate limit, pools SDK, cluster routing y replicacion. | 5-7 |
 | 1.7 Mutation | Parcial. Muchas fases verdes. | Reejecutar 4.D hasta cero sobrevivientes y exigir mutation para fases nuevas. | 4.D, cada fase |
 | 1.8 Fuzzing | Parcial alta en entradas KV actuales. | Fuzz para RESP, TLS framing si aplica, ACL, documentos, realtime y analytics. | 5.1, 9-11 |
 | 1.9 Miri | PASS actual. 20 pruebas sobre direct I/O, protocolo, cache e histogramas. | Reabrir al introducir nuevo `unsafe` o contrato de memoria. | Cada fase aplicable |
-| 1.10 Contract testing | Parcial. Contrato nativo local. | Pact/buf/OpenAPI/RESP compatibility y contratos entre SDK/gateway/servidor. | 5, 5.1 |
+| 1.10 Contract testing | Parcial. Contrato nativo v2 local. | Contratos publicos para SDK Rust/Node, RESP compatibility y contratos entre SDK/gateway/servidor. | 5, 5.1 |
 | 1.11 Load/stress/soak | Parcial. Hay scripts y benchmarks. | Stress ceiling formal, soak largo reproducible, >RAM vigente y reportes comparables. | 4.1.E, 6 |
 | 1.12 Chaos | PASS para single-node: EAGAIN, short writes, CQE, ENOSPC, fallos de rotacion/compaction, saturacion, SIGKILL y recovery. | Chaos de red/particiones se vuelve aplicable al existir cluster. | 7 |
 | 1.13 Integridad de datos | Parcial alta local. | Reconciliacion periodica, cluster consistency, documentos, realtime y analytics. | 7, 9-11 |
@@ -78,7 +89,7 @@ autoriza a declarar cumplimiento ni cierre de fase.
 | 2.5 Observabilidad de colas | WARM exporta depth, capacity, lag, batching, retries, fallos y latencias. | Validar series/alertas en stack real y medir overhead. | Pre-5 |
 | 2.6 Observabilidad DB | Bitcask/WAL/io_uring exportan I/O, compaction, segmentos, sync y recursos. | Validar series, slow paths y alertas end-to-end. | Pre-5, 9 |
 | 2.7 Cardinalidad/costo observabilidad | Labels acotados, atributos TCP preconstruidos, fast path OTEL desactivado y alerta de 500 series. | Medir series/logs reales, drops y overhead bajo carga con el A/B full. | Pre-5, 8 |
-| 2.8 Synthetic monitoring | Blackbox y flujo externo PING/SET/GET/SET_POLICY/STATS/DELETE implementados. | Ejecutarlos contra el stack actual y definir periodicidad operativa. | Pre-5, 8 |
+| 2.8 Synthetic monitoring | Blackbox y flujo externo PING/SET/GET/STATS/DELETE implementados para el contrato aplicable. | Ejecutarlos contra el stack actual y definir periodicidad operativa; no reintroducir `SET_POLICY` en el contrato nuevo. | Pre-5, 8 |
 | 2.9 Dashboards de negocio | No implementado. | Definir solo cuando existan producto, planes, usuarios o pagos. | 8+ |
 | 2.10 FinOps/costos | No implementado. | Costo por motor, disco, cloud, usuario/plan y alertas de anomalia. | 8+ |
 | 2.11 On-call | No implementado. | Grafana OnCall/PagerDuty/Opsgenie, severidades y escalamiento. | 8 |
@@ -93,10 +104,11 @@ autoriza a declarar cumplimiento ni cierre de fase.
 | Loki | No | Logs JSON diarios, Alloy, Loki, redaccion estatica y enlace por `trace_id` estan configurados. | Confirmar ingesta/correlacion real, drops, retencion y privacidad E2E. |
 | Grafana | No | Datasources y dashboard UltraKV estan provisionados como codigo. | Validar paneles/alertas contra datos reales y ampliar Bitcask/io_uring/SLO. |
 
-Conclusion: la cobertura estructural total ya esta certificada. Los
-componentes operacionales tienen implementacion ejecutable, pero ninguno esta
-certificado al 100% end-to-end porque faltan exportacion real, overhead y
-validacion operacional de dashboards, alertas, profiling y correlacion.
+Conclusion: existe un baseline historico de cobertura estructural total, pero
+el alcance actual no esta certificado al 100%. Los componentes operacionales
+tienen implementacion ejecutable, pero ninguno esta certificado al 100%
+end-to-end porque faltan exportacion real, overhead y validacion operacional de
+dashboards, alertas, profiling y correlacion.
 
 ## No Implementado Ni Cubierto
 

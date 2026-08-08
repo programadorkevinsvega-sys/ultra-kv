@@ -12,6 +12,20 @@ a release production-ready del producto completo.
 > verde; la telemetria Bitcask/WAL end-to-end y el gate global siguen
 > pendientes.
 
+## Actualizacion 2026-08-08
+
+La migracion a Native TCP v2-only no cambia los formatos Bitcask V1/V2 de
+disco: son versionados de almacenamiento, no versiones del protocolo TCP. Fase
+2 conserva su cierre funcional historico, pero no queda recertificada para el
+alcance actual.
+
+Estado actual:
+
+- 100% implementado en alcance historico: segmentos, CRC de almacenamiento,
+  replay, ACK durable, compaction, recovery y drills locales.
+- Incompleto para cierre vigente: telemetria Bitcask/WAL end-to-end,
+  coverage/mutation vigente, soak actual y gate global pre-Fase 5.
+
 ## 1) Alcance cerrado
 
 - Segmentos append-only `*.segment.<id>`, KeyDir concurrente y formatos V1/V2.

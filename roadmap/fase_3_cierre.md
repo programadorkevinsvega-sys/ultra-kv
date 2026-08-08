@@ -11,6 +11,22 @@ locales; no equivale a que el producto completo sea production-ready.
 > `roadmap/fase_pre5_recertificacion_cierre.md`. La cobertura total ya esta
 > verde; RED/USE end-to-end y el gate global siguen pendientes.
 
+## Actualizacion 2026-08-08
+
+Fase 3 queda como cierre historico del motor hibrido RAM/Bitcask. El producto
+actual tambien tiene motores independientes y Native v2-only; ese alcance
+posterior exige recertificacion y no se cubre con el artefacto historico.
+
+Estado actual:
+
+- 100% implementado en alcance historico: eviction/promotion, TTL, items
+  logicos unicos, fallos locales y carga reproducible.
+- Incompleto para cierre vigente: RED/USE end-to-end, coverage/mutation actual,
+  benchmark comparativo vigente y gate global.
+- Las pruebas ignoradas registradas en evidencia historica no cuentan como
+  cierre actual; la politica vigente exige que no haya pruebas ignoradas para
+  declarar una fase recertificada.
+
 ## 1) Alcance cerrado
 
 - Cache concurrente `DashMap` con seleccion aproximada LFU/LRU por muestreo.

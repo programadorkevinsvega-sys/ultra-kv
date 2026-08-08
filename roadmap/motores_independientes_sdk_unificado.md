@@ -3,7 +3,8 @@
 ## Estado
 
 **EN PROGRESO. MI.0 CERRADA; MI.1-MI.7 FUNCIONALMENTE IMPLEMENTADAS,
-NO RECERTIFICADAS GLOBALMENTE.**
+NO RECERTIFICADAS GLOBALMENTE. Native TCP v2-only es el contrato nativo
+vigente.**
 
 Este documento define la migración desde el runtime híbrido actual hacia
 cinco motores autónomos. No reemplaza los cierres históricos ni permite
@@ -14,8 +15,25 @@ Fuentes normativas:
 - `reglas.md`
 - `doc/test/testing-observabilidad-backend-guia.md`
 - `roadmap/testing_observabilidad_backend_gaps.md`
-- ADR 0008 y ADR 0009, que deberán ser enmendados antes de cambiar el contrato
-  vigente.
+- ADR 0003, ADR 0008, ADR 0009, ADR 0011 y ADR 0012.
+
+## Actualizacion 2026-08-08
+
+Estado implementado al 100% dentro del alcance funcional actual:
+
+- Native TCP v1 fue retirado. No hay selector de version ni ruta de
+  compatibilidad v1 en el contrato nativo activo.
+- Native v2 se modifico en sitio porque no existen consumidores externos en
+  produccion.
+- El path Native v2 activo no usa Wincode, CRC, magic/version, flags ni
+  `request_id` por frame.
+- HOT actual es DashMap; el A/B con SCC queda como experimento rechazado para
+  el estado principal por mayor RSS y sin mejora sostenida.
+
+Pendiente para declarar cierre global: cobertura canonica vigente,
+mutation/fuzz/soak de MI.3-MI.7, health/readiness por destino,
+observabilidad SDK/gateway, seguridad de red, release SDK y SDK Node con
+paridad completa v2.
 
 ## Objetivo
 
@@ -111,18 +129,30 @@ tipados por destino. La caída de WARM no debe impedir operaciones HOT.
 de despliegue. También se puede iniciar cada runtime por separado. En ambos
 casos cada motor conserva endpoint, estado, presupuesto y ciclo de vida propios.
 
-## Contrato de Protocolo
+## Contrato De Protocolo
 
-Todos los destinos usarán el mismo envelope binario versionado:
+Todos los destinos usan Native v2-only como contrato nativo:
 
 ```text
-magic | version | target | flags | request_id | payload_len | crc32 | payload
+Direct endpoint:
+opcode:u8 | payload_len:u32-le | payload
+
+Gateway:
+target:u8 | opcode:u8 | payload_len:u32-le | payload
+
+Response:
+status:u8 | payload_len:u32-le | payload
 ```
 
-`target` tiene identificadores binarios estables para HOT, SHARED_NOTHING,
-WARM, COLD y PERSISTENT. Un endpoint directo valida su identidad;
-el gateway lo usará para enrutar. Las respuestas, errores, límites, TTL y
-semántica de `GET`, `SET`, `DELETE`, `EXISTS` y `STATS` compartirán contrato.
+El `target` solo aparece en el gateway. Un endpoint directo ya esta ligado a un
+motor y no transmite un target redundante. Las respuestas se correlacionan por
+orden estricto dentro de cada conexion persistente; Native v2 no soporta
+respuestas fuera de orden ni multiplexing por `request_id`.
+
+Las respuestas, errores, limites, TTL y semantica de `GET`, `SET`, `DELETE`,
+`EXISTS` y `STATS` comparten contrato. GET/DELETE/EXISTS usan la key como
+payload directo. SET usa `key_len:u32-le`, `ttl_present:u8`, `ttl_ms:u64-le`,
+key y value.
 
 La API nueva no ofrecerá `SET_POLICY`. Una migración futura será una operación
 explícita del SDK con copia, verificación y eliminación. No se prometerá
@@ -170,27 +200,26 @@ una segunda semántica de almacenamiento.
 
 **Cierre**
 
-- Golden snapshots, compatibilidad de versión, property tests, fuzzing y
+- Golden snapshots, property tests, fuzzing y
   mutation con cero sobrevivientes.
-- Ninguna regresión en Native v2/Wincode frente al baseline.
+- Ninguna regresión en Native v2-only frente al baseline.
 
 **Implementado**
 
 - `EngineTarget` con IDs binarios estables para los cinco motores.
 - `EngineRequest` sin `StorageClass` ni `SET_POLICY`.
 - `EngineResponse` con códigos de error estables.
-- Cabecera Native v2 de 24 bytes con magic, versión, target, flags, `request_id`,
-  longitud y CRC32.
-- Parser prestado con rechazo de límites, versión, target, flags, longitud y
-  checksum inválidos.
-- `KvClient` dirigido con conexión persistente, secuencia local de
-  `request_id` y validación estricta de correlación.
+- Cabecera Native v2-only directa de 5 bytes y cabecera gateway de 6 bytes.
+- Parser prestado con rechazo de límites, target/opcode invalido y longitud
+  invalida.
+- `KvClient` dirigido con conexión persistente, pipeline ordenado y
+  correlación por orden de respuesta.
 - `TcpKvServer` sirve exclusivamente Native v2 y fija exactamente un
-  `EngineTarget`.
+  `EngineTarget` en endpoints directos.
 - Rechazo tipado de destino incorrecto, `EXISTS`, timeout y traducción acotada
   de errores sin exponer detalles internos.
-- Respuestas Native v2 correlacionadas por target y `request_id`, reutilizando buffers
-  de payload y envelope.
+- Respuestas Native v2 correlacionadas por orden de conexion, reutilizando
+  buffers de payload y header.
 - Gate de cero asignaciones después de warm-up para routing Native v2.
 - Harness `protocol_v2_decode` compilado para fuzz del envelope y payload.
 - Gates acotados de fuzz y mutation disponibles en
@@ -240,7 +269,7 @@ una segunda semántica de almacenamiento.
 - Endpoint TCP Native v2 HOT real sobre el motor autónomo.
 - Native v2 en el servidor owner-thread Shared-Nothing sin MPSC, oneshot ni
   migración de tareas por petición.
-- `ShardedKvClient` con routing por hash estable, correlación local por
+- `ShardedKvClient` con routing por hash estable, pipeline ordenado por
   conexión y agregación de estadísticas.
 - Un único contrato Native v2, sin selector ni ruta de compatibilidad.
 - Runtime desplegable `ULTRA_KV_ENGINE=hot` con configuración RAM/TCP propia,
@@ -454,8 +483,8 @@ una segunda semántica de almacenamiento.
   contaminación cruzada.
 - Comparación directa/unificada con overhead de throughput, p99, CPU y RAM
   explícito.
-- Propagación de `request_id`/`trace_id`, cardinalidad acotada y E2E OTEL,
-  Prometheus, Tempo, Loki y Grafana.
+- Propagación de `trace_id` y correlacion operacional por conexion/operacion,
+  cardinalidad acotada y E2E OTEL, Prometheus, Tempo, Loki y Grafana.
 
 ### Fase MI.8 - Formato de disco y retirada del híbrido legado
 

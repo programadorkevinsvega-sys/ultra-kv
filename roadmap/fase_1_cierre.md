@@ -12,6 +12,22 @@ Gate profundo: `scripts/verify_fase1_testing.sh full`
 > RAM requiere nueva cobertura/mutation; exportacion OTEL end-to-end y el gate
 > global tambien siguen pendientes.
 
+## Actualizacion 2026-08-08
+
+Fase 1 queda como cierre historico del KV RAM/TCP original. El transporte
+nativo activo ya no es el MVP Bincode/v1: el contrato nativo vigente es
+Native v2-only, sin Wincode, CRC, magic/version ni `request_id` por frame.
+
+Estado actual:
+
+- 100% implementado en alcance historico: KV RAM, TTL, TCP persistente,
+  limites, shutdown, telemetria local y SDK inicial.
+- Implementado despues del cierre historico: Native v2-only, endpoints directos
+  por motor, gateway unificado y SDK Rust v2 funcional.
+- Incompleto para cierre vigente: coverage/mutation del alcance actual, SDK
+  release, SDK Node completo, observabilidad E2E, seguridad de red y gate
+  global.
+
 ## 1) Alcance cerrado
 
 Fase 1 entrega un KV RAM/TCP single-node para redes controladas:
@@ -20,13 +36,14 @@ Fase 1 entrega un KV RAM/TCP single-node para redes controladas:
 - Runtime DashMap hibrido y runtime shared-nothing RAM/HOT seleccionables.
 - DashMap usa expiracion lazy y sweeper por lotes; shared-nothing usa
   expiracion lazy, capacidad estricta y un `HashMap` local por owner thread.
-- TCP persistente length-prefixed con Bincode y decode borrowed.
+- TCP persistente historico length-prefixed con Bincode y decode borrowed; el
+  contrato nativo activo del producto es Native v2-only.
 - `KvClient` de una conexion para DashMap y `ShardedKvClient` con routing
   estable para shared-nothing.
 - Limites, admision, timeouts, telemetria y apagado ordenado.
 
-No pertenecen a este cierre: auth/TLS, Native v2 versionado, multiplexacion,
-pool/retries del SDK, RCU lock-free, `io_uring` o durabilidad final. El
+No pertenecen a este cierre: auth/TLS, multiplexacion, pool/retries del SDK,
+RCU lock-free, `io_uring` o durabilidad final. El
 exporter OpenTelemetry se implemento de forma transversal en la
 recertificacion pre-5, pero su E2E sigue bloqueante.
 
@@ -59,7 +76,7 @@ recertificacion pre-5, pero su E2E sigue bloqueante.
 | Alineacion 64B y orderings justificados | CUMPLE | Atomicos compartidos + Loom |
 | Allocator dedicado | CUMPLE | `mimalloc` global |
 | Unsafe con prueba formal | CUMPLE EN ALCANCE | Fase 1 no introduce `unsafe`; direct I/O de 4.1 se valida por separado |
-| TCP persistente binario | CUMPLE EN ALCANCE | Bincode MVP; Native v2 en Fase 5.1 |
+| TCP persistente binario | CUMPLE EN ALCANCE | Bincode MVP historico; Native v2-only es el contrato actual |
 | Recursos y timeouts configurables | CUMPLE | `.env.example` + validacion |
 | Cero print debugging/placeholders | CUMPLE | Gate de higiene runtime |
 | Fallos y concurrencia | CUMPLE | Suite `fase1_tcp_hardening` |

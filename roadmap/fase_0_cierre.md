@@ -11,6 +11,21 @@ Resultado historico: `OK`; recertificacion global pendiente
 > verde; observabilidad E2E, mutation/soak aplicables y el gate global siguen
 > bloqueando la recertificacion.
 
+## Actualizacion 2026-08-08
+
+El alcance arquitectonico historico de Fase 0 sigue funcionalmente
+implementado. Native TCP v2-only, SDK Rust v2, benchmark schema 13 y los cinco
+motores no reabren el diseno base, pero si amplian el alcance que debe entrar
+en la recertificacion pre-Fase 5.
+
+Estado actual:
+
+- 100% implementado en alcance historico: capas, ADRs base, puertos,
+  composition root y reglas de dependencia.
+- Incompleto para cierre vigente: cobertura canonica del alcance actual,
+  trazabilidad actualizada, observabilidad E2E, mutation/soak aplicables y
+  gate global pre-Fase 5.
+
 ## 1) Definicion exacta del alcance
 
 Fase 0 cierra el diseno ejecutable y los contratos base del single-node:
