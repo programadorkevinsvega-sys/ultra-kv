@@ -4,6 +4,18 @@
 /fuzz/target/
 **/*.rs.bk
 
+# Node.js SDK build output (sdks/node)
+/sdks/node/target/
+/sdks/node/node_modules/
+/sdks/node/dist/
+/sdks/node/*.node
+/sdks/node/lib/index.js
+/sdks/node/lib/index.d.ts
+
+# Python SDK build output (sdks/python)
+/sdks/python/target/
+/sdks/python/.venv/
+
 # Local environment and credentials. Keep sanitized examples versioned.
 /.env
 /.env.*
@@ -84,3 +96,4 @@ Desktop.ini
 /cdk.out/
 /.serverless/
 no-borar-env-protocolo-v1
+sdks/sdk.md

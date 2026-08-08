@@ -1,0 +1,195 @@
+details.collapsible {
+	margin-block: 1.5rem;
+	border-bottom: 1px solid var(--sl-color-hairline-light);
+}
+
+details.collapsible[open] {
+	padding-bottom: 0.5rem;
+}
+
+details.collapsible > summary {
+	cursor: pointer;
+	list-style: none;
+	user-select: none;
+	font-size: 1.25rem;
+	font-weight: 700;
+	line-height: 1.3;
+	color: var(--sl-color-heading);
+	margin-block: 1.5rem 0.75rem;
+	letter-spacing: -0.01em;
+}
+
+details.collapsible > summary::-webkit-details-marker {
+	display: none;
+}
+
+details.collapsible > summary::before {
+	content: '';
+	display: inline-block;
+	width: 0.4rem;
+	height: 0.4rem;
+	margin-right: 0.55rem;
+	border-right: 2px solid var(--sl-color-text-accent);
+	border-bottom: 2px solid var(--sl-color-text-accent);
+	transform: rotate(-45deg) translateY(-0.15rem);
+	transition: transform 0.15s ease;
+	vertical-align: middle;
+}
+
+details.collapsible[open] > summary::before {
+	transform: rotate(45deg) translateY(-0.05rem);
+}
+
+details.collapsible > summary:hover {
+	color: var(--sl-color-text-accent);
+}
+
+/* Botón para mostrar/ocultar el menú lateral (escritorio) */
+@media (width>=72em) {
+	#ultrakv-sidebar-toggle {
+		position: fixed;
+		top: 50%;
+		left: calc(var(--sl-sidebar-width, 18.75rem) - 0.9rem);
+		z-index: 100;
+		width: 1.8rem;
+		height: 1.8rem;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0;
+		border: 1px solid var(--sl-color-hairline);
+		border-radius: 0.375rem;
+		background-color: var(--sl-color-bg-nav);
+		color: var(--sl-color-text-accent);
+		cursor: pointer;
+		box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+		transform: translateY(-50%);
+		transition: left 0.15s ease, background-color 0.15s ease;
+	}
+
+	#ultrakv-sidebar-toggle:hover {
+		background-color: var(--sl-color-gray-6);
+	}
+
+	#ultrakv-sidebar-toggle span {
+		display: block;
+		width: 0.45rem;
+		height: 0.45rem;
+		border-right: 2px solid currentColor;
+		border-bottom: 2px solid currentColor;
+		transform: rotate(135deg);
+	}
+
+	html.ultrakv-sidebar-collapsed #ultrakv-sidebar-toggle {
+		left: 0.3rem;
+	}
+
+	html.ultrakv-sidebar-collapsed #ultrakv-sidebar-toggle span {
+		transform: rotate(-45deg);
+	}
+
+	html.ultrakv-sidebar-collapsed .sidebar-pane {
+		display: none;
+	}
+
+	html.ultrakv-sidebar-collapsed .main-frame {
+		grid-template-columns: minmax(0, 1fr) auto;
+		--sl-content-inline-start: 0rem;
+	}
+}
+
+@media (width<72em) {
+	#ultrakv-sidebar-toggle {
+		display: none;
+	}
+}
+
+/* Panel derecho (índice de la página): ancho fijo y botón para ocultarlo */
+@media (width>=72em) {
+	:root {
+		--sl-right-sidebar-width: 16rem;
+	}
+
+	.right-sidebar-container {
+		width: var(--sl-right-sidebar-width);
+	}
+
+	#ultrakv-right-sidebar-toggle {
+		position: fixed;
+		top: 50%;
+		right: calc(var(--sl-right-sidebar-width) - 0.9rem);
+		z-index: 100;
+		width: 1.8rem;
+		height: 1.8rem;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0;
+		border: 1px solid var(--sl-color-hairline);
+		border-radius: 0.375rem;
+		background-color: var(--sl-color-bg-nav);
+		color: var(--sl-color-text-accent);
+		cursor: pointer;
+		box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+		transform: translateY(-50%);
+		transition: right 0.15s ease, background-color 0.15s ease;
+	}
+
+	#ultrakv-right-sidebar-toggle:hover {
+		background-color: var(--sl-color-gray-6);
+	}
+
+	#ultrakv-right-sidebar-toggle span {
+		display: block;
+		width: 0.45rem;
+		height: 0.45rem;
+		border-right: 2px solid currentColor;
+		border-bottom: 2px solid currentColor;
+		transform: rotate(-45deg);
+	}
+
+	html.ultrakv-right-collapsed #ultrakv-right-sidebar-toggle {
+		right: 0.3rem;
+	}
+
+	html.ultrakv-right-collapsed #ultrakv-right-sidebar-toggle span {
+		transform: rotate(135deg);
+	}
+
+	html.ultrakv-right-collapsed .right-sidebar-container {
+		display: none;
+	}
+}
+
+@media (width<72em) {
+	#ultrakv-right-sidebar-toggle {
+		display: none;
+	}
+}
+
+/* Contenido responsivo al ocultar paneles: aprovecha el ancho de la pantalla */
+@media (width>=72em) {
+	html.ultrakv-sidebar-collapsed .main-frame {
+		--sl-sidebar-width: 0rem;
+	}
+
+	html.ultrakv-sidebar-collapsed .main-frame > .lg\:sl-flex {
+		width: 100%;
+	}
+
+	html.ultrakv-sidebar-collapsed .main-pane,
+	html.ultrakv-right-collapsed .main-pane {
+		--sl-content-width: min(100%, 80rem);
+		--sl-content-margin-inline: auto;
+	}
+
+	html.ultrakv-sidebar-collapsed.ultrakv-right-collapsed .main-pane {
+		--sl-content-width: min(100%, 100rem);
+	}
+
+	html.ultrakv-sidebar-collapsed .main-pane {
+		width: var(--sl-content-width);
+		margin-left: calc((100% - var(--sl-content-width)) / 2);
+		margin-right: auto;
+	}
+}
