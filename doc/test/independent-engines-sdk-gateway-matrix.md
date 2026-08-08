@@ -50,8 +50,8 @@ Current evidence:
   execution remains pending.
 - `artifacts/verify/mi2-hot-engine/latest.json`: `ok`, 22 passed, 0 failed,
   compact records without stored class metadata, structural disk isolation,
-  deployable DashMap/Shared-Nothing v2 process lifecycles, legacy v1 codec compatibility
-  and zero-allocation autonomous DashMap GET.
+  deployable DashMap/Shared-Nothing v2 process lifecycles and zero-allocation
+  autonomous DashMap GET.
 - `artifacts/verify/mi1-mutation/latest.json`: `ok`, zero surviving mutants in
   its recorded scope.
 - `artifacts/verify/mi3-mi7-independent-engines/latest.json`: `ok`, eight

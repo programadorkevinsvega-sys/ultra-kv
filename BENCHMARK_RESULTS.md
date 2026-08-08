@@ -8,7 +8,7 @@ motores con orden balanceado y realizaron tres repeticiones por punto.
 > **Alcance:** los resultados corresponden a una ejecución local concreta.
 > UltraKV y Redis compartieron host con el generador de carga. No constituyen
 > una garantía universal ni aíslan únicamente la estructura de datos: comparan
-> UltraKV Native v1/Wincode end-to-end con Redis RESP.
+> UltraKV Native v2/Wincode end-to-end con Redis RESP.
 >
 > **Motores realmente medidos:** aunque los directorios conservan
 > `shared_nothing` y `v2` en sus nombres históricos, los `report.json` registran
@@ -86,7 +86,7 @@ ausencia, muestreo de memoria y generación de artefactos.
 | Kernel | 6.17.0-40-generic |
 | UltraKV | 0.1.0 |
 | Redis | 8.8.0 |
-| Protocolo UltraKV | Native v1/Wincode |
+| Protocolo UltraKV | Native v2/Wincode |
 | Protocolo Redis | RESP |
 
 El generador y los servidores compartieron los ocho CPUs lógicos y la red
@@ -374,7 +374,7 @@ con el CPU. El modo `required` falla en lugar de producir evidencia parcial.
   out-of-core.
 - Los motores fueron volátiles. No compare estas cifras con PERSISTENT o Redis
   AOF como si ofrecieran el mismo límite de ACK.
-- Native v1/Wincode y RESP tienen costes de protocolo distintos. Los resultados
+- Native v2/Wincode y RESP tienen costes de protocolo distintos. Los resultados
   son end-to-end, no una comparación aislada de DashMap contra la tabla Redis.
 - Tres repeticiones detectan variación básica, pero no sustituyen un soak largo.
 - El RSS post-reset de Redis puede incluir páginas retenidas. Los bytes por
@@ -433,7 +433,7 @@ cargo run --release -- benchmark \
 
 Los nombres de salida son históricos. La lista `--engines` y los JSON prueban
 que Shared-Nothing no se ejecutó. `ULTRA_KV_BENCH_TARGETED_HOT=true` ya no es
-necesario y se omite porque Native v1 es la única ruta HOT oficial.
+necesario y se omite porque Native v2 es la única ruta HOT oficial.
 
 Los parámetros canónicos están en [`.env.example`](.env.example) y la
 metodología general en [`README.md`](README.md#benchmarks).

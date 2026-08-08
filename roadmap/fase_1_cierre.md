@@ -25,7 +25,7 @@ Fase 1 entrega un KV RAM/TCP single-node para redes controladas:
   estable para shared-nothing.
 - Limites, admision, timeouts, telemetria y apagado ordenado.
 
-No pertenecen a este cierre: auth/TLS, Native v1 versionado, multiplexacion,
+No pertenecen a este cierre: auth/TLS, Native v2 versionado, multiplexacion,
 pool/retries del SDK, RCU lock-free, `io_uring` o durabilidad final. El
 exporter OpenTelemetry se implemento de forma transversal en la
 recertificacion pre-5, pero su E2E sigue bloqueante.
@@ -59,7 +59,7 @@ recertificacion pre-5, pero su E2E sigue bloqueante.
 | Alineacion 64B y orderings justificados | CUMPLE | Atomicos compartidos + Loom |
 | Allocator dedicado | CUMPLE | `mimalloc` global |
 | Unsafe con prueba formal | CUMPLE EN ALCANCE | Fase 1 no introduce `unsafe`; direct I/O de 4.1 se valida por separado |
-| TCP persistente binario | CUMPLE EN ALCANCE | Bincode MVP; Native v1 en Fase 5.1 |
+| TCP persistente binario | CUMPLE EN ALCANCE | Bincode MVP; Native v2 en Fase 5.1 |
 | Recursos y timeouts configurables | CUMPLE | `.env.example` + validacion |
 | Cero print debugging/placeholders | CUMPLE | Gate de higiene runtime |
 | Fallos y concurrencia | CUMPLE | Suite `fase1_tcp_hardening` |

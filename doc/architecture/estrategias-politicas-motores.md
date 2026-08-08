@@ -244,7 +244,7 @@ Grafana y Pyroscope son herramientas operacionales; no son motores.
 Cuando la telemetría está desactivada por configuración, no se inicializan sus
 exportadores ni la instrumentación operacional opcional.
 Cuando está activada, `ultrakv_cache_memory_bytes{kind="used|limit"}` expone
-el consumo y presupuesto con cardinalidad fija en ambos motores RAM. El TCP v1
+el consumo y presupuesto con cardinalidad fija en ambos motores RAM. El TCP v2
 también publica lotes, operaciones por lote, bytes por lote y errores con
 cardinalidad fija; si métricas y OTEL están desactivados no crea esos estados ni
 exportadores.

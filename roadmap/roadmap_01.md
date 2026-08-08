@@ -165,7 +165,7 @@ Command Layer y del motor KV; no duplican parsers, seguridad ni durabilidad.
 ### P2 - Seguridad y producto
 
 1. Crear Command Layer independiente del transporte.
-2. Implementar RESP y Native v1 sobre el mismo estado.
+2. Implementar RESP y Native v2 sobre el mismo estado.
 3. Agregar autenticacion, version/capability handshake y CRC de frame.
 4. Definir TLS, rate limiting y cuotas por identidad autenticada.
 5. Implementar SDK con pool, retries, reconexion y observabilidad.
@@ -454,11 +454,11 @@ Ya existe:
 
 - `UltraKvClient` con `hot`, `shared_nothing`, `warm`, `cold` y `persistent`.
 - Cinco pools persistentes bounded, cancel-safe y con timeout tipado.
-- Contrato Native v1 con destino y `request_id`, validación estricta de correlación y
+- Contrato Native v2 con destino y `request_id`, validación estricta de correlación y
   errores tipados.
-- Endpoints Native v1 independientes para los cinco motores.
+- Endpoints Native v2 independientes para los cinco motores.
 - HotEngine y SharedNothingEngine RAM-only con targets y topologías distintas.
-- Shared-Nothing sirve el mismo protocolo Native v1 sin selector de versión.
+- Shared-Nothing sirve el mismo protocolo Native v2 sin selector de versión.
 - Cliente `ShardedKvClient` que conserva routing por hash y ejecución
   en el worker propietario.
 - WarmEngine con RAM/pipeline/Bitcask propios, ColdEngine eventual disk-only y
@@ -473,7 +473,7 @@ Pendiente:
 
 - Health/readiness y estado degraded por destino en el gateway.
 - RED/USE para pools SDK/gateway, tracing y caos de backend aislado.
-- Compatibilidad con handshake Native v1.
+- Compatibilidad con handshake Native v2.
 - Ejecutar cobertura canónica vigente, mutation MI.3-MI.7, fuzz, Miri/Loom,
   recovery, soak NVMe y comparación de overhead directo/unificado.
 
@@ -496,7 +496,7 @@ RESP:
 - Respuestas estables: OK, bulk string, nil, integer y error.
 - Parser incremental con limites y fuzzing.
 
-Native v1:
+Native v2:
 
 - Header: `version`, `opcode`, `flags`, `request_id`, `key_len`, `value_len`.
 - Payload + attrs TLV/map binario + CRC obligatorio.
@@ -831,7 +831,7 @@ incluye compatibilidad Redis y seguridad de producto.
 2. Ejecutar cobertura y mutation focal de MI.3-MI.7 con el alcance vigente.
 3. Completar recovery/chaos y soak NVMe de WARM/COLD/PERSISTENT.
 4. Versionar el frame Bitcask y crear exportación/importación explícita MI.8.
-5. RESP + Native v1 con autenticacion, limites y handshake.
+5. RESP + Native v2 con autenticacion, limites y handshake.
 6. Unificar benchmarks y ejecutar comparaciones direct/unified y RESP justas.
 7. Repetir gates globales de Fase 4/4.1 y recertificación MI.9.
 8. Hardening de release single-node.

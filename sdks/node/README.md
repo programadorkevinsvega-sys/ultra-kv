@@ -88,4 +88,4 @@ npm test             # vitest (requiere un servidor UltraKV corriendo)
 
 - TTL en `u32` (máx. ~49.7 días); en Rust es `u64`.
 - Contadores en `number` (f64, precisión 2^53); en Rust/Go/Python son `u64`.
-- `NX`/`XX`/`KEEPTTL` aún no existen en el protocolo v1/v2.
+- `NX`/`XX`/`KEEPTTL` aún no existen en el protocolo v2.

@@ -24,7 +24,7 @@ if [[ -n "$RESUME_FROM" && ! -d "$RESUME_FROM" ]]; then
 fi
 
 cargo test --lib shared::engine_target::tests
-cargo test --lib infrastructure::protocol::v1_envelope::tests
+cargo test --lib infrastructure::protocol::v2::tests
 cargo test --lib sdk::client::tests
 cargo test --test mi1_protocol_contract
 
@@ -54,13 +54,13 @@ run_mutation() {
   status=1
 }
 
-run_mutation target-envelope \
+run_mutation target-protocol \
   --jobserver-tasks "$ULTRA_KV_VERIFY_BUILD_JOBS" \
   --baseline skip \
   --file src/shared/engine_target.rs \
-  --file src/infrastructure/protocol/v1_envelope.rs \
+  --file src/infrastructure/protocol/v2.rs \
   --cargo-test-arg=--lib \
-  --cargo-test-arg=infrastructure::protocol::v1_envelope::tests \
+  --cargo-test-arg=infrastructure::protocol::v2::tests \
   --timeout 90
 
 run_mutation client \

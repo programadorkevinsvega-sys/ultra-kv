@@ -16,13 +16,6 @@ tokio = { version = "1.48", features = ["rt", "sync", "time"] }
 ultra-kv = { path = ".." }
 
 [[bin]]
-name = "protocol_v1_decode"
-path = "fuzz_targets/protocol_v1_decode.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "protocol_v2_decode"
 path = "fuzz_targets/protocol_v2_decode.rs"
 test = false

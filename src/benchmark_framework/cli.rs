@@ -1256,7 +1256,7 @@ fn benchmark_methodology(
         concurrency_semantics: if shared_nothing_enabled {
             String::from(
                 "N Tokio load tasks; shared-nothing opens N*S persistent connections for S \
-                 shards; pipeline depth greater than one is rejected because the sharded v1 \
+                 shards; pipeline depth greater than one is rejected because the sharded v2 \
                  client does not yet expose a cross-shard ordered pipeline",
             )
         } else {

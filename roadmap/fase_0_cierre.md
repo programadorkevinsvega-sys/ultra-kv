@@ -91,7 +91,7 @@ implementados.
 | Unsafe con prueba formal | CUMPLE EN ALCANCE | Fase 0 no introduce `unsafe`; direct I/O de 4.1 tiene gate y Miri propios |
 | Capas y ownership | CUMPLE | ADR-0001 + gate de boundaries |
 | Configuracion por entorno | CUMPLE | `.env.example` + `ServerConfig` |
-| Contrato binario MVP | CUMPLE EN ALCANCE | ADR-0003; Native v1 en Fase 5.1 |
+| Contrato binario MVP | CUMPLE EN ALCANCE | ADR-0003; Native v2 en Fase 5.1 |
 | Cero placeholders/print debugging runtime | CUMPLE | Gate de higiene |
 | Tests sin sleep como sincronizacion | CUMPLE | Gate sobre `tests/` |
 | Fallos locales e integridad | CUMPLE | CRC, tail corrupta, restore y modelo aleatorio |

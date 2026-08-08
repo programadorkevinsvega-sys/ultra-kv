@@ -401,18 +401,13 @@ impl HotServerConfig {
                 "ULTRA_KV_SHUTDOWN_GRACE_MS",
                 "ULTRA_KV_SHUTDOWN_GRACE_MS must be u64",
             )?,
-            tcp_v2_pipeline_max_ops: required_env_parse_with_alias(
+            tcp_v2_pipeline_max_ops: required_env_parse(
                 "ULTRA_KV_TCP_V2_PIPELINE_MAX_OPS",
-                "ULTRA_KV_TCP_V1_PIPELINE_MAX_OPS",
                 "ULTRA_KV_TCP_V2_PIPELINE_MAX_OPS must be usize",
             )?,
-            tcp_v2_pipeline_max_bytes: required_byte_usize_with_alias(
-                "ULTRA_KV_TCP_V2_PIPELINE_MAX_BYTES",
-                "ULTRA_KV_TCP_V1_PIPELINE_MAX_BYTES",
-            )?,
-            tcp_v2_pipeline_max_micros: required_env_parse_with_alias(
+            tcp_v2_pipeline_max_bytes: required_byte_usize("ULTRA_KV_TCP_V2_PIPELINE_MAX_BYTES")?,
+            tcp_v2_pipeline_max_micros: required_env_parse(
                 "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS",
-                "ULTRA_KV_TCP_V1_PIPELINE_MAX_MICROS",
                 "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS must be u64",
             )?,
             tcp_busy_poll_micros: required_env_parse(
@@ -670,18 +665,13 @@ impl ServerConfig {
                 "ULTRA_KV_SHUTDOWN_GRACE_MS must be > 0",
             ));
         }
-        let tcp_v2_pipeline_max_ops = required_env_parse_with_alias(
+        let tcp_v2_pipeline_max_ops = required_env_parse(
             "ULTRA_KV_TCP_V2_PIPELINE_MAX_OPS",
-            "ULTRA_KV_TCP_V1_PIPELINE_MAX_OPS",
             "ULTRA_KV_TCP_V2_PIPELINE_MAX_OPS must be usize",
         )?;
-        let tcp_v2_pipeline_max_bytes = required_byte_usize_with_alias(
-            "ULTRA_KV_TCP_V2_PIPELINE_MAX_BYTES",
-            "ULTRA_KV_TCP_V1_PIPELINE_MAX_BYTES",
-        )?;
-        let tcp_v2_pipeline_max_micros = required_env_parse_with_alias(
+        let tcp_v2_pipeline_max_bytes = required_byte_usize("ULTRA_KV_TCP_V2_PIPELINE_MAX_BYTES")?;
+        let tcp_v2_pipeline_max_micros = required_env_parse(
             "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS",
-            "ULTRA_KV_TCP_V1_PIPELINE_MAX_MICROS",
             "ULTRA_KV_TCP_V2_PIPELINE_MAX_MICROS must be u64",
         )?;
         let tcp_busy_poll_micros = required_env_parse(
@@ -1035,19 +1025,6 @@ where
         .map_err(|_| KvError::InvalidConfig(invalid_message))
 }
 
-fn required_env_parse_with_alias<T>(
-    name: &'static str,
-    legacy_name: &'static str,
-    invalid_message: &'static str,
-) -> KvResult<T>
-where
-    T: std::str::FromStr,
-{
-    required_env_with_alias(name, legacy_name)?
-        .parse::<T>()
-        .map_err(|_| KvError::InvalidConfig(invalid_message))
-}
-
 fn required_env(name: &'static str) -> KvResult<String> {
     env::var(name).map_err(|_| KvError::InvalidConfig(name))
 }
@@ -1059,29 +1036,6 @@ fn required_byte_u64(name: &'static str) -> KvResult<u64> {
 fn required_byte_usize(name: &'static str) -> KvResult<usize> {
     usize::try_from(required_byte_u64(name)?)
         .map_err(|_| KvError::InvalidConfig("byte size exceeds platform usize"))
-}
-
-fn required_byte_usize_with_alias(
-    name: &'static str,
-    legacy_name: &'static str,
-) -> KvResult<usize> {
-    usize::try_from(parse_byte_size(&required_env_with_alias(
-        name,
-        legacy_name,
-    )?)?)
-    .map_err(|_| KvError::InvalidConfig("byte size exceeds platform usize"))
-}
-
-fn required_env_with_alias(name: &'static str, legacy_name: &'static str) -> KvResult<String> {
-    match env::var(name) {
-        Ok(value) => Ok(value),
-        Err(env::VarError::NotPresent) => {
-            env::var(legacy_name).map_err(|_| KvError::Message(format!("{name} is required")))
-        }
-        Err(env::VarError::NotUnicode(_)) => {
-            Err(KvError::Message(format!("{name} must contain valid UTF-8")))
-        }
-    }
 }
 
 fn required_entry_limit(name: &'static str) -> KvResult<usize> {

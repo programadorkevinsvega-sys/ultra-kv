@@ -25,7 +25,7 @@ remoto y el backend; no son un microbenchmark aislado del motor.
 
 | Campo | Valor |
 |---|---|
-| Motor | UltraKV HOT DashMap, Native v1/Wincode |
+| Motor | UltraKV HOT DashMap, Native v2/Wincode |
 | Escenario | GET |
 | Dataset | 1,000,000 claves |
 | Valor | 256 bytes |
