@@ -537,13 +537,13 @@ async fn main_binary_exposes_shared_nothing_through_native_v2()
         let mut client = wait_for_sharded_client(&endpoints, EngineTarget::SharedNothing).await?;
         client
             .set(
-                Bytes::from_static(b"shared-v1-main"),
+                Bytes::from_static(b"shared-v2-main"),
                 Bytes::from_static(b"value"),
                 None,
             )
             .await?;
         assert_eq!(
-            client.get(Bytes::from_static(b"shared-v1-main")).await?,
+            client.get(Bytes::from_static(b"shared-v2-main")).await?,
             Some(Bytes::from_static(b"value"))
         );
         Ok::<(), Box<dyn std::error::Error>>(())
@@ -554,7 +554,7 @@ async fn main_binary_exposes_shared_nothing_through_native_v2()
     interaction?;
     assert!(
         status.success(),
-        "shared-nothing v1 server exited with {status}"
+        "shared-nothing v2 server exited with {status}"
     );
     Ok(())
 }

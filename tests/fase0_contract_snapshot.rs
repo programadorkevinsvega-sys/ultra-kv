@@ -3,7 +3,8 @@ use ultra_kv::infrastructure::protocol::{MAX_PROTOCOL_FRAME_BYTES, decode, encod
 use ultra_kv::{DetailedEngineStats, EngineErrorCode, EngineRequest, EngineResponse};
 
 #[test]
-fn native_v1_message_golden_snapshots_remain_stable() -> Result<(), Box<dyn std::error::Error>> {
+fn internal_engine_message_golden_snapshots_remain_stable() -> Result<(), Box<dyn std::error::Error>>
+{
     let cases = [
         (EngineRequest::Ping, vec![0, 0, 0, 0]),
         (
@@ -26,7 +27,7 @@ fn native_v1_message_golden_snapshots_remain_stable() -> Result<(), Box<dyn std:
 }
 
 #[test]
-fn every_native_v1_message_variant_roundtrips() -> Result<(), Box<dyn std::error::Error>> {
+fn every_internal_engine_message_variant_roundtrips() -> Result<(), Box<dyn std::error::Error>> {
     let requests = [
         EngineRequest::Ping,
         EngineRequest::Get {
@@ -85,7 +86,7 @@ fn every_native_v1_message_variant_roundtrips() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn malformed_native_v1_messages_fail_without_panicking() {
+fn malformed_internal_engine_messages_fail_without_panicking() {
     assert!(decode::<EngineRequest>(&[]).is_err());
     assert!(decode::<EngineRequest>(&[1, 0, 0, 0, 8, 0, 0, 0]).is_err());
     assert!(decode::<EngineRequest>(&[u8::MAX; 4]).is_err());
@@ -94,7 +95,7 @@ fn malformed_native_v1_messages_fail_without_panicking() {
 }
 
 #[test]
-fn oversized_native_v1_outbound_payload_is_rejected() {
+fn oversized_internal_engine_message_payload_is_rejected() {
     let request = EngineRequest::Set {
         key: Bytes::from_static(b"k"),
         value: Bytes::from(vec![0; MAX_PROTOCOL_FRAME_BYTES]),

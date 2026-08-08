@@ -275,7 +275,7 @@ async fn graceful_shutdown_recovers_only_the_latest_ordered_warm_value() -> KvRe
     use_case
         .set(
             key.clone(),
-            Bytes::from_static(b"v1"),
+            Bytes::from_static(b"v2"),
             None,
             StorageClass::Warm,
         )

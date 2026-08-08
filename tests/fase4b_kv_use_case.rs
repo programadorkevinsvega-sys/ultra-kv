@@ -348,7 +348,7 @@ async fn failed_warm_update_restores_previous_warm_eviction_metadata() -> KvResu
     use_case
         .set(
             Bytes::from_static(b"key"),
-            Bytes::from_static(b"v1"),
+            Bytes::from_static(b"v2"),
             None,
             StorageClass::Warm,
         )
@@ -368,7 +368,7 @@ async fn failed_warm_update_restores_previous_warm_eviction_metadata() -> KvResu
     ));
     assert_eq!(
         cache.get(b"key", u64::MAX).map(|record| record.value),
-        Some(Bytes::from_static(b"v1"))
+        Some(Bytes::from_static(b"v2"))
     );
 
     gate.add_permits(1);
@@ -419,7 +419,7 @@ async fn warm_remains_in_ram_until_its_version_is_persisted() -> KvResult<()> {
     use_case
         .set(
             Bytes::from_static(b"warm"),
-            Bytes::from_static(b"value-v1"),
+            Bytes::from_static(b"value-v2"),
             None,
             StorageClass::Warm,
         )

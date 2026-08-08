@@ -10,8 +10,8 @@ use ultra_kv::domain::services::{DefaultStoragePolicy, StoragePolicy};
 use ultra_kv::infrastructure::disk::BitcaskDiskRepository;
 use ultra_kv::infrastructure::memory::DashMapCacheRepository;
 use ultra_kv::infrastructure::protocol::{
-    V1_HEADER_BYTES, V1_MAGIC, V1_VERSION, V2_DIRECT_REQUEST_HEADER_BYTES, V2Opcode, V2RequestMode,
-    V2Status, decode, decode_v1_envelope, encode, encode_v1_envelope, parse_v2_set_payload,
+    V2_DIRECT_REQUEST_HEADER_BYTES, V2_GATEWAY_REQUEST_HEADER_BYTES, V2Opcode, V2RequestMode,
+    V2Status, append_v2_request_header, append_v2_set_payload, parse_v2_set_payload,
     try_decode_v2_request_header,
 };
 use ultra_kv::interfaces::dto::v2_wire::{
@@ -19,56 +19,63 @@ use ultra_kv::interfaces::dto::v2_wire::{
     append_v2_stats_response,
 };
 use ultra_kv::interfaces::tcp::TcpKvServer;
-use ultra_kv::{
-    BorrowedEngineRequest, DetailedEngineStats, EngineErrorCode, EngineRequest, EngineResponse,
-    EngineTarget, KvClient, KvError,
-};
+use ultra_kv::{DetailedEngineStats, EngineTarget, KvClient, KvError};
 
 #[test]
-fn legacy_v1_contract_routes_the_same_payload_to_every_engine_target()
+fn native_v2_gateway_contract_routes_payloads_to_every_engine_target()
 -> Result<(), Box<dyn std::error::Error>> {
-    let request = EngineRequest::Set {
-        key: Bytes::from_static(b"key"),
-        value: Bytes::from_static(b"value"),
-        ttl_ms: Some(42),
-    };
-    let payload = encode(&request)?;
-
-    for (index, target) in EngineTarget::ALL.into_iter().enumerate() {
-        let request_id = u64::try_from(index + 1)?;
+    for target in EngineTarget::ALL {
         let mut frame = BytesMut::new();
-        encode_v1_envelope(target, request_id, 0, payload.as_ref(), &mut frame)?;
-        let envelope = decode_v1_envelope(frame.as_ref())?;
-        let borrowed: BorrowedEngineRequest<'_> = decode(envelope.payload)?;
+        append_v2_request_header(&mut frame, V2RequestMode::Gateway(target), V2Opcode::Get, 3)?;
+        frame.extend_from_slice(b"key");
 
-        assert_eq!(envelope.target, target);
-        assert_eq!(envelope.request_id, request_id);
-        assert_eq!(borrowed.into_owned(), request);
+        let header = try_decode_v2_request_header(&frame, V2RequestMode::Gateway(target))?
+            .expect("complete gateway header");
+        assert_eq!(header.target, Some(target));
+        assert_eq!(header.opcode, V2Opcode::Get);
+        assert_eq!(header.payload_len, 3);
+        assert_eq!(header.frame_len, V2_GATEWAY_REQUEST_HEADER_BYTES + 3);
+        assert_eq!(&frame[V2_GATEWAY_REQUEST_HEADER_BYTES..], b"key");
     }
     Ok(())
 }
 
 #[test]
-fn legacy_v1_header_and_typed_error_golden_bytes_are_stable()
+fn native_v2_direct_and_gateway_headers_have_stable_golden_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut frame = BytesMut::new();
-    encode_v1_envelope(EngineTarget::Hot, 1, 0, b"", &mut frame)?;
+    let mut direct_get = BytesMut::new();
+    append_v2_request_header(
+        &mut direct_get,
+        V2RequestMode::Direct,
+        V2Opcode::Get,
+        b"key".len(),
+    )?;
+    direct_get.extend_from_slice(b"key");
+    assert_eq!(direct_get.as_ref(), &[0x01, 3, 0, 0, 0, b'k', b'e', b'y']);
 
-    let mut expected = Vec::from(V1_MAGIC);
-    expected.push(V1_VERSION);
-    expected.push(EngineTarget::Hot.as_u8());
-    expected.extend_from_slice(&0_u16.to_le_bytes());
-    expected.extend_from_slice(&1_u64.to_le_bytes());
-    expected.extend_from_slice(&0_u32.to_le_bytes());
-    expected.extend_from_slice(&0_u32.to_le_bytes());
-    assert_eq!(frame.as_ref(), expected.as_slice());
-    assert_eq!(frame.len(), V1_HEADER_BYTES);
+    let mut gateway_ping = BytesMut::new();
+    append_v2_request_header(
+        &mut gateway_ping,
+        V2RequestMode::Gateway(EngineTarget::Warm),
+        V2Opcode::Ping,
+        0,
+    )?;
+    assert_eq!(
+        gateway_ping.as_ref(),
+        &[EngineTarget::Warm.as_u8(), 0x05, 0, 0, 0, 0]
+    );
 
-    let response = EngineResponse::Error {
-        code: EngineErrorCode::ENGINE_UNAVAILABLE,
-        message: String::from("unavailable"),
-    };
-    assert_eq!(decode::<EngineResponse>(&encode(&response)?)?, response);
+    let mut set_payload = BytesMut::new();
+    let payload_len = append_v2_set_payload(&mut set_payload, b"k", b"value", Some(42))?;
+    let mut set_frame = BytesMut::new();
+    append_v2_request_header(
+        &mut set_frame,
+        V2RequestMode::Direct,
+        V2Opcode::Set,
+        payload_len,
+    )?;
+    set_frame.extend_from_slice(&set_payload);
+    assert_eq!(&set_frame[..5], &[0x02, 19, 0, 0, 0]);
     Ok(())
 }
 

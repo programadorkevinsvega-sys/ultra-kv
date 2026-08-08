@@ -95,13 +95,13 @@ async fn smoke_ping_and_complete_kv_workflow_over_real_transport()
     client
         .set(
             Bytes::from_static(b"workflow"),
-            Bytes::from_static(b"value-v1"),
+            Bytes::from_static(b"value-v2"),
             None,
         )
         .await?;
     assert_eq!(
         client.get(Bytes::from_static(b"workflow")).await?,
-        Some(Bytes::from_static(b"value-v1"))
+        Some(Bytes::from_static(b"value-v2"))
     );
 
     client
