@@ -1,0 +1,25 @@
+[package]
+name = "ultrakv-python"
+version = "0.1.0"
+edition = "2021"
+description = "Python SDK for UltraKV - Redis-compatible client (hot engine)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "ultrakv"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+bytes = "1"
+ultra-kv = { path = "../../" }
+
+[workspace]
+resolver = "2"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

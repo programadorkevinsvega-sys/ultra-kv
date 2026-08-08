@@ -1,0 +1,59 @@
+{
+  "name": "@ultrakv/client",
+  "version": "0.1.0",
+  "description": "Redis-compatible Node.js SDK for UltraKV - 5-engine key-value store (Hot, SharedNothing, Warm, Cold, Persistent)",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "files": [
+    "lib",
+    "dist"
+  ],
+  "scripts": {
+    "build": "napi build --platform --release dist && tsc",
+    "build:debug": "napi build --platform dist && tsc",
+    "prepublishOnly": "npm run build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "bench": "vitest bench"
+  },
+  "napi": {
+    "name": "ultra-kv-sdk",
+    "triples": {
+      "defaults": true,
+      "additional": [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "ultrakv",
+    "ultra-kv",
+    "key-value",
+    "database",
+    "cache",
+    "redis",
+    "napi",
+    "rust"
+  ],
+  "author": "UltraKV Team",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ultra-kv/ultra-kv.git",
+    "directory": "sdks/node"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.18.0",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0"
+  },
+  "packageManager": "pnpm@9.0.0"
+}
