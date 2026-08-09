@@ -6,11 +6,12 @@ HOT, Shared-Nothing, WARM, COLD y PERSISTENT. Cada destino tiene su propio
 namespace, topología, política de capacidad y límite de confirmación de
 escritura.
 
-> **Estado del proyecto:** versión `0.1.0` en desarrollo activo. El protocolo
-> TCP nativo todavía no ofrece autenticación ni TLS y no debe exponerse a
-> Internet. La recertificación completa del alcance actual, incluidos los cinco
-> motores, el SDK y el gateway, sigue pendiente. Consulte [Estado y
-> limitaciones](#estado-y-limitaciones) antes de evaluar un despliegue.
+> **Estado del proyecto:** versión `0.1.0` en desarrollo activo. El gateway
+> Native v2 ya tiene autenticación, health/readiness, rate limiting y TLS
+> nativo con `rustls`; aun así no debe tratarse como superficie pública cerrada
+> hasta completar ACL/cuotas, runbooks y recertificación de Fase 5.1. Consulte
+> [Estado y limitaciones](#estado-y-limitaciones) antes de evaluar un
+> despliegue.
 
 **Resultados publicados:** [campaña completa de 8 millones de claves, GET y
 PUT, frente a Redis, Valkey y Dragonfly](BENCHMARK_RESULTS.md).
@@ -265,7 +266,9 @@ El gateway nativo v2 soporta operaciones de control `AUTH`, `HEALTH` y
 backend del `EngineTarget` solicitado mediante el mismo pool bounded usado por
 tráfico real. En modo público (`ULTRA_KV_GATEWAY_PUBLIC_MODE=true`) la
 configuración falla si no hay autenticación, rate limit y terminación TLS
-externa declarada. TLS nativo dentro del binario todavía no está implementado.
+externa declarada. ADR-0013 define que TLS nativo con `rustls` será el default
+del gateway público; la implementación todavía está pendiente y el modo externo
+queda soportado para Envoy/NGINX/ALB.
 
 La guía de release del SDK Rust está en
 [`sdks/rust/README.md`](sdks/rust/README.md).

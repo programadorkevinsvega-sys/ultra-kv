@@ -1,14 +1,19 @@
 use std::future::Future;
 use std::io;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use bytes::{Buf, BytesMut};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
@@ -38,6 +43,8 @@ pub struct UnifiedGatewayConfig {
     pub shutdown_grace: Duration,
     pub public_mode: bool,
     pub tls_mode: GatewayTlsMode,
+    pub tls_cert_file: Option<PathBuf>,
+    pub tls_key_file: Option<PathBuf>,
     pub auth_required: bool,
     pub auth_token: Option<String>,
     pub rate_limit_requests_per_window: usize,
@@ -47,6 +54,7 @@ pub struct UnifiedGatewayConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayTlsMode {
+    Native,
     Off,
     External,
 }
@@ -54,13 +62,11 @@ pub enum GatewayTlsMode {
 impl GatewayTlsMode {
     fn parse(value: &str) -> KvResult<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "native" => Ok(Self::Native),
             "off" => Ok(Self::Off),
             "external" => Ok(Self::External),
-            "native" => Err(KvError::InvalidConfig(
-                "native gateway TLS is not implemented; use external TLS termination",
-            )),
             _ => Err(KvError::InvalidConfig(
-                "ULTRA_KV_GATEWAY_TLS_MODE must be off or external",
+                "ULTRA_KV_GATEWAY_TLS_MODE must be native, external or off",
             )),
         }
     }
@@ -86,6 +92,8 @@ impl UnifiedGatewayConfig {
             shutdown_grace: Duration::from_millis(required_u64("ULTRA_KV_SHUTDOWN_GRACE_MS")?),
             public_mode: required_bool("ULTRA_KV_GATEWAY_PUBLIC_MODE")?,
             tls_mode: GatewayTlsMode::parse(&required_env("ULTRA_KV_GATEWAY_TLS_MODE")?)?,
+            tls_cert_file: optional_path_env("ULTRA_KV_GATEWAY_TLS_CERT_FILE")?,
+            tls_key_file: optional_path_env("ULTRA_KV_GATEWAY_TLS_KEY_FILE")?,
             auth_required: required_bool("ULTRA_KV_GATEWAY_AUTH_REQUIRED")?,
             auth_token: optional_env("ULTRA_KV_GATEWAY_AUTH_TOKEN")?,
             rate_limit_requests_per_window: required_usize(
@@ -133,6 +141,13 @@ impl UnifiedGatewayConfig {
         if self.auth_required && self.auth_token.is_none() {
             return Err(KvError::InvalidConfig(
                 "ULTRA_KV_GATEWAY_AUTH_TOKEN is required when gateway auth is enabled",
+            ));
+        }
+        if self.tls_mode == GatewayTlsMode::Native
+            && (self.tls_cert_file.is_none() || self.tls_key_file.is_none())
+        {
+            return Err(KvError::InvalidConfig(
+                "native gateway TLS requires ULTRA_KV_GATEWAY_TLS_CERT_FILE and ULTRA_KV_GATEWAY_TLS_KEY_FILE",
             ));
         }
         if self.public_mode {
@@ -431,6 +446,7 @@ pub struct UnifiedGateway {
     listener: TcpListener,
     pools: GatewayPools,
     config: UnifiedGatewayConfig,
+    tls_acceptor: Option<TlsAcceptor>,
 }
 
 impl UnifiedGateway {
@@ -465,6 +481,11 @@ impl UnifiedGateway {
             GatewayPool::connect(cold_route, size, acquire_timeout),
             GatewayPool::connect(persistent_route, size, acquire_timeout),
         )?;
+        let tls_acceptor = if config.tls_mode == GatewayTlsMode::Native {
+            Some(load_gateway_tls_acceptor(&config)?)
+        } else {
+            None
+        };
         let listener = TcpListener::bind(&config.bind_addr).await?;
         Ok(Self {
             listener,
@@ -476,6 +497,7 @@ impl UnifiedGateway {
                 persistent,
             },
             config,
+            tls_acceptor,
         })
     }
 
@@ -495,6 +517,7 @@ impl UnifiedGateway {
             endpoint = %self.config.bind_addr,
             pool_size_per_target = self.config.pool_size_per_target,
             public_mode = self.config.public_mode,
+            tls_mode = ?self.config.tls_mode,
             auth_required = self.config.auth_required,
             rate_limit_requests_per_window = self.config.rate_limit_requests_per_window,
             "unified gateway listening"
@@ -514,6 +537,7 @@ impl UnifiedGateway {
                 () = &mut shutdown => break,
                 accepted = self.listener.accept() => {
                     let (stream, peer) = accepted?;
+                    stream.set_nodelay(true)?;
                     let permit = match Arc::clone(&connection_limit).try_acquire_owned() {
                         Ok(permit) => permit,
                         Err(error) => {
@@ -532,7 +556,16 @@ impl UnifiedGateway {
                         auth_token: auth_token.clone(),
                         rate_limit,
                     };
-                    connections.spawn(run_gateway_connection(stream, context, permit));
+                    if let Some(tls_acceptor) = self.tls_acceptor.clone() {
+                        connections.spawn(run_gateway_tls_connection(
+                            stream,
+                            tls_acceptor,
+                            context,
+                            permit,
+                        ));
+                    } else {
+                        connections.spawn(run_gateway_connection(stream, context, permit));
+                    }
                 }
                 joined = connections.join_next(), if !connections.is_empty() => {
                     observe_connection(joined);
@@ -554,6 +587,68 @@ impl UnifiedGateway {
         }
         Ok(())
     }
+}
+
+fn load_gateway_tls_acceptor(config: &UnifiedGatewayConfig) -> KvResult<TlsAcceptor> {
+    let cert_file = config
+        .tls_cert_file
+        .as_deref()
+        .ok_or(KvError::InvalidConfig(
+            "native gateway TLS certificate is missing",
+        ))?;
+    let key_file = config
+        .tls_key_file
+        .as_deref()
+        .ok_or(KvError::InvalidConfig("native gateway TLS key is missing"))?;
+    let certs = load_gateway_tls_certs(cert_file)?;
+    let key = load_gateway_tls_key(key_file)?;
+    let tls_config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|error| KvError::Message(format!("gateway TLS certificate rejected: {error}")))?;
+    Ok(TlsAcceptor::from(Arc::new(tls_config)))
+}
+
+fn load_gateway_tls_certs(path: &Path) -> KvResult<Vec<CertificateDer<'static>>> {
+    let file = std::fs::File::open(path).map_err(|error| {
+        KvError::Message(format!(
+            "open gateway TLS certificate {}: {error}",
+            path.display()
+        ))
+    })?;
+    let mut reader = BufReader::new(file);
+    let certs = rustls_pemfile::certs(&mut reader)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            KvError::Message(format!(
+                "read gateway TLS certificate {}: {error}",
+                path.display()
+            ))
+        })?;
+    if certs.is_empty() {
+        return Err(KvError::Message(format!(
+            "gateway TLS certificate {} contains no certificates",
+            path.display()
+        )));
+    }
+    Ok(certs)
+}
+
+fn load_gateway_tls_key(path: &Path) -> KvResult<PrivateKeyDer<'static>> {
+    let file = std::fs::File::open(path).map_err(|error| {
+        KvError::Message(format!("open gateway TLS key {}: {error}", path.display()))
+    })?;
+    let mut reader = BufReader::new(file);
+    rustls_pemfile::private_key(&mut reader)
+        .map_err(|error| {
+            KvError::Message(format!("read gateway TLS key {}: {error}", path.display()))
+        })?
+        .ok_or_else(|| {
+            KvError::Message(format!(
+                "gateway TLS key {} contains no private key",
+                path.display()
+            ))
+        })
 }
 
 struct GatewayConnectionContext {
@@ -581,12 +676,33 @@ impl GatewayConnectionState {
     }
 }
 
-async fn run_gateway_connection(
-    mut stream: TcpStream,
+async fn run_gateway_tls_connection(
+    stream: TcpStream,
+    tls_acceptor: TlsAcceptor,
     context: GatewayConnectionContext,
     connection_permit: OwnedSemaphorePermit,
 ) -> io::Result<()> {
-    stream.set_nodelay(true)?;
+    let io_timeout = context.io_timeout;
+    let stream = timeout(io_timeout, tls_acceptor.accept(stream))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway TLS handshake timed out"))?
+        .map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("gateway TLS handshake failed: {error}"),
+            )
+        })?;
+    run_gateway_connection(stream, context, connection_permit).await
+}
+
+async fn run_gateway_connection<S>(
+    mut stream: S,
+    context: GatewayConnectionContext,
+    connection_permit: OwnedSemaphorePermit,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut read_buffer = BytesMut::with_capacity(8 * 1024);
     let mut write_buffer = BytesMut::with_capacity(8 * 1024);
     let mut state = GatewayConnectionState::new(&context);
@@ -721,11 +837,14 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-async fn read_gateway_frame(
-    stream: &mut TcpStream,
+async fn read_gateway_frame<S>(
+    stream: &mut S,
     read_buffer: &mut BytesMut,
     context: &GatewayConnectionContext,
-) -> io::Result<Option<crate::infrastructure::protocol::V2RequestHeader>> {
+) -> io::Result<Option<crate::infrastructure::protocol::V2RequestHeader>>
+where
+    S: AsyncRead + Unpin,
+{
     loop {
         let header =
             try_decode_v2_request_header(read_buffer, V2RequestMode::Gateway(EngineTarget::Hot))
@@ -876,19 +995,27 @@ fn optional_env(name: &'static str) -> KvResult<Option<String>> {
     }
 }
 
+fn optional_path_env(name: &'static str) -> KvResult<Option<PathBuf>> {
+    optional_env(name).map(|value| value.map(PathBuf::from))
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use bytes::{Buf, BytesMut};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
+    use tokio_rustls::TlsConnector;
+    use tokio_rustls::rustls::pki_types::ServerName;
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
     use super::{
         GatewayPool, GatewayRateLimitConfig, GatewayRateLimiter, GatewayRoute, GatewayTlsMode,
-        UnifiedGatewayConfig, constant_time_eq,
+        UnifiedGatewayConfig, constant_time_eq, load_gateway_tls_acceptor,
     };
     use crate::infrastructure::protocol::{
         V2_DIRECT_REQUEST_HEADER_BYTES, V2_RESPONSE_HEADER_BYTES, V2Opcode, V2RequestMode,
@@ -924,6 +1051,8 @@ mod tests {
             shutdown_grace: Duration::from_secs(1),
             public_mode: false,
             tls_mode: GatewayTlsMode::Off,
+            tls_cert_file: None,
+            tls_key_file: None,
             auth_required: false,
             auth_token: None,
             rate_limit_requests_per_window: 0,
@@ -933,7 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn gateway_public_mode_requires_tls_auth_and_rate_limit() {
+    fn gateway_public_mode_requires_tls_auth_and_rate_limit() -> Result<(), KvError> {
         let mut config = gateway_config();
         config.public_mode = true;
         assert!(config.validate().is_err());
@@ -947,7 +1076,69 @@ mod tests {
 
         config.rate_limit_requests_per_window = 64;
         assert!(config.validate().is_ok());
-        assert!(GatewayTlsMode::parse("native").is_err());
+        assert_eq!(GatewayTlsMode::parse("native")?, GatewayTlsMode::Native);
+        Ok::<(), KvError>(())
+    }
+
+    #[test]
+    fn native_gateway_tls_requires_certificate_and_key_paths() {
+        let mut config = gateway_config();
+        config.tls_mode = GatewayTlsMode::Native;
+        assert!(config.validate().is_err());
+
+        config.tls_cert_file = Some("gateway.crt".into());
+        assert!(config.validate().is_err());
+
+        config.tls_key_file = Some("gateway.key".into());
+        assert!(config.validate().is_ok());
+    }
+
+    #[tokio::test]
+    async fn native_gateway_tls_acceptor_completes_a_real_handshake()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])?;
+        let cert_pem = certified.cert.pem();
+        let key_pem = certified.key_pair.serialize_pem();
+        let tempdir = tempfile::tempdir()?;
+        let cert_path = tempdir.path().join("gateway.crt");
+        let key_path = tempdir.path().join("gateway.key");
+        std::fs::write(&cert_path, cert_pem.as_bytes())?;
+        std::fs::write(&key_path, key_pem.as_bytes())?;
+
+        let mut config = gateway_config();
+        config.tls_mode = GatewayTlsMode::Native;
+        config.tls_cert_file = Some(cert_path);
+        config.tls_key_file = Some(key_path);
+        let acceptor = load_gateway_tls_acceptor(&config)?;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let mut stream = acceptor.accept(stream).await?;
+            let mut request = [0_u8; 4];
+            stream.read_exact(&mut request).await?;
+            if &request != b"ping" {
+                return Err(io::Error::other("unexpected TLS test payload"));
+            }
+            stream.write_all(b"pong").await
+        });
+
+        let mut roots = RootCertStore::empty();
+        roots.add(certified.cert.der().clone())?;
+        let client_config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client_config));
+        let server_name = ServerName::try_from("localhost")?;
+        let stream = TcpStream::connect(addr).await?;
+        let mut stream = connector.connect(server_name, stream).await?;
+        stream.write_all(b"ping").await?;
+        let mut response = [0_u8; 4];
+        stream.read_exact(&mut response).await?;
+        assert_eq!(&response, b"pong");
+        server.await??;
+        Ok(())
     }
 
     #[test]

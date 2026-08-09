@@ -217,6 +217,8 @@ async fn direct_and_unified_sdk_use_all_five_engines_without_shared_state()
         shutdown_grace: Duration::from_secs(2),
         public_mode: false,
         tls_mode: GatewayTlsMode::Off,
+        tls_cert_file: None,
+        tls_key_file: None,
         auth_required: true,
         auth_token: Some(gateway_token.clone()),
         rate_limit_requests_per_window: 256,

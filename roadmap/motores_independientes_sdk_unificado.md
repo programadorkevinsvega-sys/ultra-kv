@@ -481,8 +481,11 @@ una segunda semántica de almacenamiento.
 **Pendiente funcional antes del cierre**
 
 - Métricas RED/USE propias del gateway y pruebas de aislamiento ante caída.
-- ACL/cuotas por identidad, TLS nativo opcional y RESP/Command Layer publico si
-  se mantiene como contrato externo.
+- TLS nativo con `rustls` ya esta implementado por defecto segun ADR-0013,
+  con carga PEM de cert/key y test de handshake real. Faltan rotacion,
+  pruebas negativas de certificados/handshake y runbook operativo.
+- ACL/cuotas por identidad, métricas RED/USE propias del gateway y RESP/Command
+  Layer publico si se mantiene como contrato externo.
 
 **Evidencia focal MI.3-MI.7**
 

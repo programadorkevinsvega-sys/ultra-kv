@@ -78,7 +78,7 @@ autoriza a declarar cumplimiento ni cierre de fase.
 | 1.11 Load/stress/soak | Parcial. Hay scripts y benchmarks. | Stress ceiling formal, soak largo reproducible, >RAM vigente y reportes comparables. | 4.1.E, 6 |
 | 1.12 Chaos | PASS para single-node: EAGAIN, short writes, CQE, ENOSPC, fallos de rotacion/compaction, saturacion, SIGKILL y recovery. | Chaos de red/particiones se vuelve aplicable al existir cluster. | 7 |
 | 1.13 Integridad de datos | Parcial alta local. | Reconciliacion periodica, cluster consistency, documentos, realtime y analytics. | 7, 9-11 |
-| 1.14 Security testing | Parcial. `clippy`/`cargo-deny`, gates de fase y controles focales de auth/rate-limit gateway Native v2. | `cargo-audit` explicito, `cargo-geiger`, TLS nativo, ACL granular, cuotas por identidad y secrets scanning. | 5.1, 8 |
+| 1.14 Security testing | Parcial. `clippy`/`cargo-deny`, gates de fase, controles focales de auth/rate-limit gateway Native v2 y TLS nativo `rustls` con handshake real cubierto por test. | `cargo-audit` explicito, `cargo-geiger`, pruebas negativas TLS, ACL granular, cuotas por identidad y secrets scanning. | 5.1, 8 |
 | 1.15 DR/restore drills | PASS local: checksum exacto, corrupcion fail-closed, RPO 0 y RTO < 30 s. | Repetir en staging y backup externo cuando exista despliegue. | 8 |
 | 1.16 Smoke post-deploy | Parcial local. | Smoke automatico post-deploy con version, entorno y rollback documentado. | 8 |
 | 1.17 E2E | Parcial KV/TCP; smoke OTEL automatizado pero no ejecutado. | Ejecutar el smoke Docker y ampliar a capacidades futuras cuando existan. | Pre-5, 5.1, 8-11 |
@@ -133,8 +133,9 @@ Estos puntos no tienen implementacion real en el repo actual:
   implementados, pero falta validarlos end-to-end y medir overhead/drops.
 - E2E: existe cobertura KV/TCP, pero no flujos completos con gateway, SDK,
   auth/TLS, RESP, cluster ni capas futuras.
-- Security: hay higiene Rust y controles focales de auth/rate-limit en gateway
-  Native v2; faltan TLS nativo, ACL granular, cuotas por identidad y pruebas
+- Security: hay higiene Rust, controles focales de auth/rate-limit en gateway
+  Native v2 y TLS nativo `rustls` con carga PEM y handshake real en test;
+  faltan pruebas negativas TLS, ACL granular, cuotas por identidad y pruebas
   E2E adversariales.
 
 ## Regla De Cobertura Total

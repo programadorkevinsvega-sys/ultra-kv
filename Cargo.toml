@@ -40,17 +40,20 @@ serde_json = "1.0.145"
 socket2 = { version = "0.6.4", features = ["all"] }
 thiserror = "2.0.17"
 tokio = { version = "1.48.0", features = ["full"] }
+tokio-rustls = "0.26.4"
 tokio-stream = "0.1.17"
 tokio-util = { version = "0.7.17", features = ["codec"] }
 tracing = "0.1.41"
 tracing-appender = "0.2.5"
 tracing-opentelemetry = "0.28.0"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt", "json"] }
+rustls-pemfile = "2.2.0"
 wincode = { version = "0.6.0", features = ["bytes", "derive"] }
 
 [dev-dependencies]
 criterion = { version = "0.6.0", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1.9.0"
+rcgen = "0.13.2"
 tempfile = "3.23.0"
 tokio = { version = "1.48.0", features = ["test-util"] }
 

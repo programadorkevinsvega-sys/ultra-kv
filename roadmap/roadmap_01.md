@@ -60,7 +60,7 @@ E2E, seguridad de red, release SDK y SDK Node con paridad completa.
 | 4.1 - Escritura | IMPLEMENTADA, NO RECERTIFICADA | Pipeline, backpressure, recovery, POSIX, io_uring/O_DIRECT, pools y cobertura total | Soak, OTEL y gate pre-Fase 5 |
 | Pre-5 - Recertificacion | EN IMPLEMENTACION; BLOQUEANTE | Baseline previo full 100%; Miri/chaos/DR/alertas verdes | Recertificar el alcance multi-engine actual, E2E, seguridad, mutation, soak, gates historicos y gate global |
 | 5 - SDK Rust | LISTA PARA RELEASE TECNICO, NO CIERRA PRODUCTO COMPLETO | SDK Rust v2 direct/unified, builders publicos, pools por motor, cliente sharded, docs de release y benchmark integrado | Recertificacion Pre-5, observabilidad E2E SDK/gateway y seguridad de red del producto |
-| 5.1 - Gateways | PARCIAL ALTA | Native v2-only listo como contrato nativo; gateway unificado stateless con AUTH/HEALTH/READY, rate limit por conexion y modo publico fail-closed ante config insegura | Command Layer publico, RESP si se mantiene, ACL granular por identidad, TLS nativo opcional y contratos externos |
+| 5.1 - Gateways | PARCIAL ALTA | Native v2-only listo como contrato nativo; gateway unificado stateless con AUTH/HEALTH/READY, rate limit por conexion y modo publico fail-closed ante config insegura; ADR-0013 acepta TLS nativo `rustls` por defecto | Implementar `rustls` nativo configurable, ACL granular por identidad, cuotas por identidad, Command Layer publico, RESP si se mantiene y contratos externos |
 | 6 - Performance | EN PROGRESO PARCIAL | Criterion, allocation tests, framework comparativo | Runner unico y comparacion mismo protocolo |
 | 7 - Cluster | NO INICIADA | Requisitos iniciales | Node identity, VPC-only, shard map, routing, replicacion, rebalancing y fabric distribuido |
 | 8 - Release base | NO INICIADA | Checklist definido | Cerrar todos los gates de produccion single-node |
@@ -548,12 +548,16 @@ Seguridad minima:
 - Implementado: `HEALTH` local del gateway y `READY` por `EngineTarget`
   usando el mismo pool bounded del trafico real.
 - Implementado: rate limit por conexion y ventana fija; el modo publico falla
-  al iniciar si no declara auth, rate limit y terminacion TLS externa.
+  al iniciar si no declara auth, rate limit y proteccion TLS.
 - Implementado: codigos de error deterministicos para auth y rate limit sin
   filtrar paths o detalles internos.
-- Pendiente: cuotas por identidad autenticada, ACL granular, handshake de
-  capacidades, TLS nativo dentro del binario y contrato publico RESP si se
-  mantiene como superficie externa.
+- Implementado segun ADR-0013: TLS nativo con `rustls`, carga PEM de cert/key,
+  fail-closed ante configuracion incompleta y test de handshake real.
+  `ULTRA_KV_GATEWAY_TLS_MODE=external` queda como escape explicito para
+  Envoy/NGINX/ALB, y `off` solo para desarrollo/redes no publicas.
+- Pendiente: rotacion de certificados, handshake TLS fallido en tests,
+  cuotas por identidad autenticada, ACL granular, handshake de capacidades y
+  contrato publico RESP si se mantiene como superficie externa.
 
 Contract tests:
 
