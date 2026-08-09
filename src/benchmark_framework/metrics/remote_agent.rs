@@ -1106,8 +1106,13 @@ fn count_named_threads(pid: u32, prefix: &str) -> Result<usize> {
         .with_context(|| format!("read thread list for PID {pid}"))?
     {
         let entry = entry.with_context(|| format!("read thread entry for PID {pid}"))?;
-        let name = std::fs::read_to_string(entry.path().join("comm"))
-            .with_context(|| format!("read thread name for PID {pid}"))?;
+        let name = match std::fs::read_to_string(entry.path().join("comm")) {
+            Ok(name) => name,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("read thread name for PID {pid}"));
+            }
+        };
         if name.trim_end().starts_with(prefix) {
             count = count.saturating_add(1);
         }

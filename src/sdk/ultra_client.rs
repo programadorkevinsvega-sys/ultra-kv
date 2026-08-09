@@ -47,6 +47,57 @@ pub struct UltraKvClientConfig {
 }
 
 impl UltraKvClientConfig {
+    pub fn direct<I, S>(
+        hot_endpoint: impl Into<String>,
+        shared_nothing_endpoints: I,
+        warm_endpoint: impl Into<String>,
+        cold_endpoint: impl Into<String>,
+        persistent_endpoint: impl Into<String>,
+        pool_size_per_target: usize,
+        pool_acquire_timeout: Duration,
+    ) -> KvResult<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let config = Self {
+            routing_mode: SdkRoutingMode::Direct,
+            hot_endpoint: hot_endpoint.into(),
+            shared_nothing_endpoints: shared_nothing_endpoints
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            warm_endpoint: warm_endpoint.into(),
+            cold_endpoint: cold_endpoint.into(),
+            persistent_endpoint: persistent_endpoint.into(),
+            unified_endpoint: String::new(),
+            pool_size_per_target,
+            pool_acquire_timeout,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn unified(
+        unified_endpoint: impl Into<String>,
+        pool_size_per_target: usize,
+        pool_acquire_timeout: Duration,
+    ) -> KvResult<Self> {
+        let config = Self {
+            routing_mode: SdkRoutingMode::Unified,
+            hot_endpoint: String::new(),
+            shared_nothing_endpoints: Vec::new(),
+            warm_endpoint: String::new(),
+            cold_endpoint: String::new(),
+            persistent_endpoint: String::new(),
+            unified_endpoint: unified_endpoint.into(),
+            pool_size_per_target,
+            pool_acquire_timeout,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
     pub fn from_env() -> KvResult<Self> {
         load_dotenv()?;
         let config = Self {
@@ -73,26 +124,34 @@ impl UltraKvClientConfig {
     }
 
     pub fn validate(&self) -> KvResult<()> {
-        for endpoint in [
-            self.hot_endpoint.as_str(),
-            self.warm_endpoint.as_str(),
-            self.cold_endpoint.as_str(),
-            self.persistent_endpoint.as_str(),
-            self.unified_endpoint.as_str(),
-        ] {
-            endpoint
-                .parse::<std::net::SocketAddr>()
-                .map_err(|_| KvError::InvalidConfig("SDK endpoint must be a socket address"))?;
-        }
-        if self.shared_nothing_endpoints.is_empty() {
-            return Err(KvError::InvalidConfig(
-                "Shared-Nothing requires at least one endpoint",
-            ));
-        }
-        for endpoint in &self.shared_nothing_endpoints {
-            endpoint.parse::<std::net::SocketAddr>().map_err(|_| {
-                KvError::InvalidConfig("Shared-Nothing endpoint must be a socket address")
-            })?;
+        match self.routing_mode {
+            SdkRoutingMode::Direct => {
+                for endpoint in [
+                    self.hot_endpoint.as_str(),
+                    self.warm_endpoint.as_str(),
+                    self.cold_endpoint.as_str(),
+                    self.persistent_endpoint.as_str(),
+                ] {
+                    validate_socket_addr(endpoint, "SDK endpoint must be a socket address")?;
+                }
+                if self.shared_nothing_endpoints.is_empty() {
+                    return Err(KvError::InvalidConfig(
+                        "Shared-Nothing requires at least one endpoint",
+                    ));
+                }
+                for endpoint in &self.shared_nothing_endpoints {
+                    validate_socket_addr(
+                        endpoint,
+                        "Shared-Nothing endpoint must be a socket address",
+                    )?;
+                }
+            }
+            SdkRoutingMode::Unified => {
+                validate_socket_addr(
+                    &self.unified_endpoint,
+                    "SDK unified endpoint must be a socket address",
+                )?;
+            }
         }
         if self.pool_size_per_target == 0 || self.pool_acquire_timeout.is_zero() {
             return Err(KvError::InvalidConfig(
@@ -554,6 +613,16 @@ impl UltraKvClient {
         }
     }
 
+    pub fn pool_for(&self, target: EngineTarget) -> &EngineClientPool {
+        match target {
+            EngineTarget::Hot => &self.hot,
+            EngineTarget::Warm => &self.warm,
+            EngineTarget::Cold => &self.cold,
+            EngineTarget::Persistent => &self.persistent,
+            EngineTarget::SharedNothing => &self.shared_nothing,
+        }
+    }
+
     async fn connect_direct(config: UltraKvClientConfig) -> KvResult<Self> {
         let size = config.pool_size_per_target;
         let acquire_timeout = config.pool_acquire_timeout;
@@ -656,6 +725,13 @@ where
         .map_err(|_| KvError::InvalidConfig(message))
 }
 
+fn validate_socket_addr(endpoint: &str, message: &'static str) -> KvResult<()> {
+    endpoint
+        .parse::<std::net::SocketAddr>()
+        .map(|_| ())
+        .map_err(|_| KvError::InvalidConfig(message))
+}
+
 fn connection_is_broken(error: &KvError) -> bool {
     !matches!(
         error,
@@ -698,7 +774,9 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
-    use super::{EngineClientPool, SdkRoutingMode, UltraKvClientConfig, parse_endpoints};
+    use super::{
+        EngineClientPool, SdkRoutingMode, UltraKvClient, UltraKvClientConfig, parse_endpoints,
+    };
     use crate::infrastructure::protocol::{
         V2Opcode, V2RequestMode, V2Status, try_decode_v2_request_header,
     };
@@ -813,5 +891,101 @@ mod tests {
         assert!(parse_endpoints("127.0.0.1:1,127.0.0.1:1").is_err());
         assert!(parse_endpoints(" , ").is_err());
         assert!(SdkRoutingMode::parse("unknown").is_err());
+    }
+
+    #[test]
+    fn sdk_release_builders_validate_only_the_selected_routing_surface() {
+        let direct = UltraKvClientConfig::direct(
+            "127.0.0.1:1",
+            ["127.0.0.1:2", "127.0.0.1:3"],
+            "127.0.0.1:4",
+            "127.0.0.1:5",
+            "127.0.0.1:6",
+            4,
+            Duration::from_millis(25),
+        )
+        .expect("valid direct SDK config");
+        assert_eq!(direct.routing_mode, SdkRoutingMode::Direct);
+        assert_eq!(direct.shared_nothing_endpoints.len(), 2);
+        assert!(direct.unified_endpoint.is_empty());
+
+        let unified = UltraKvClientConfig::unified("127.0.0.1:9", 4, Duration::from_millis(25))
+            .expect("valid unified SDK config");
+        assert_eq!(unified.routing_mode, SdkRoutingMode::Unified);
+        assert_eq!(unified.unified_endpoint, "127.0.0.1:9");
+        assert!(unified.hot_endpoint.is_empty());
+        assert!(unified.shared_nothing_endpoints.is_empty());
+
+        assert!(
+            UltraKvClientConfig::unified("not-an-endpoint", 4, Duration::from_millis(25)).is_err()
+        );
+        assert!(
+            UltraKvClientConfig::direct(
+                "127.0.0.1:1",
+                Vec::<&str>::new(),
+                "127.0.0.1:4",
+                "127.0.0.1:5",
+                "127.0.0.1:6",
+                4,
+                Duration::from_millis(25),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sdk_pool_selector_maps_each_public_target_to_its_pool() {
+        let pool = EngineClientPool {
+            inner: std::sync::Arc::new(super::EnginePoolInner {
+                target: EngineTarget::Hot,
+                slots: Vec::new(),
+                available: std::sync::Mutex::new(Vec::new()),
+                permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+                acquire_timeout: Duration::from_millis(1),
+            }),
+        };
+        let client = UltraKvClient {
+            hot: pool.clone(),
+            shared_nothing: EngineClientPool {
+                inner: std::sync::Arc::new(super::EnginePoolInner {
+                    target: EngineTarget::SharedNothing,
+                    slots: Vec::new(),
+                    available: std::sync::Mutex::new(Vec::new()),
+                    permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+                    acquire_timeout: Duration::from_millis(1),
+                }),
+            },
+            warm: EngineClientPool {
+                inner: std::sync::Arc::new(super::EnginePoolInner {
+                    target: EngineTarget::Warm,
+                    slots: Vec::new(),
+                    available: std::sync::Mutex::new(Vec::new()),
+                    permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+                    acquire_timeout: Duration::from_millis(1),
+                }),
+            },
+            cold: EngineClientPool {
+                inner: std::sync::Arc::new(super::EnginePoolInner {
+                    target: EngineTarget::Cold,
+                    slots: Vec::new(),
+                    available: std::sync::Mutex::new(Vec::new()),
+                    permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+                    acquire_timeout: Duration::from_millis(1),
+                }),
+            },
+            persistent: EngineClientPool {
+                inner: std::sync::Arc::new(super::EnginePoolInner {
+                    target: EngineTarget::Persistent,
+                    slots: Vec::new(),
+                    available: std::sync::Mutex::new(Vec::new()),
+                    permits: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+                    acquire_timeout: Duration::from_millis(1),
+                }),
+            },
+        };
+
+        for target in EngineTarget::ALL {
+            assert_eq!(client.pool_for(target).target(), target);
+        }
     }
 }

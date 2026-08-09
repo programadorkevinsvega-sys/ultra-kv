@@ -1,8 +1,10 @@
 # Independent Engines, SDK and Gateway Testing Matrix
 
-Status: MI.0 closed. MI.1-MI.7 are functionally implemented. The latest MI.1
+Status: MI.0 closed. MI.1-MI.7 are functionally implemented. MI.6 Rust SDK is
+ready for a technical release inside the `ultra-kv` crate. The latest MI.1
 mutation artifact has zero survivors, and focused five-engine/SDK/gateway tests
-are green. Canonical coverage and the remaining deep gates are not current.
+are green. Canonical coverage and the remaining deep product gates are not
+current.
 
 | Requirement | Planned production scope | Required automated evidence | Required telemetry |
 |---|---|---|---|
@@ -63,7 +65,9 @@ Current evidence:
 - `tests/main_binary.rs`: `ULTRA_KV_ENGINE=all` process startup, five targets,
   unified reads and clean SIGTERM shutdown.
 - `src/sdk/ultra_client.rs` tests: bounded pool saturation, cancel-safe reuse,
-  same-target reconnect and configuration rejection.
+  same-target reconnect, direct/unified release builders, pool selection by
+  target and configuration rejection.
+- `sdks/rust/README.md`: release usage for direct, unified and `.env` setup.
 - Benchmark schema 9: RSS post-reset/post-prefill, bytes incrementales por
   clave, ops/s por núcleo del motor y ops/s por núcleo total implementados;
   falta la campaña A/B vigente.

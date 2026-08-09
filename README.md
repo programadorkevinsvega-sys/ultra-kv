@@ -211,11 +211,17 @@ directamente a los motores o al gateway.
 
 ```rust
 use bytes::Bytes;
-use ultra_kv::{KvResult, UltraKvClient};
+use std::time::Duration;
+use ultra_kv::{KvResult, UltraKvClient, UltraKvClientConfig};
 
 #[tokio::main]
 async fn main() -> KvResult<()> {
-    let client = UltraKvClient::connect_from_env().await?;
+    let config = UltraKvClientConfig::unified(
+        "127.0.0.1:6390",
+        8,
+        Duration::from_millis(50),
+    )?;
+    let client = UltraKvClient::connect(config).await?;
 
     client
         .hot
@@ -252,6 +258,9 @@ ULTRA_KV_UNIFIED_ENDPOINT=127.0.0.1:6390
 Una reconexión puede volver a intentar el mismo endpoint, pero nunca cambia el
 destino. Los pools tienen tamaño y timeout de adquisición explícitos para que
 la saturación sea observable y acotada.
+
+La guía de release del SDK Rust está en
+[`sdks/rust/README.md`](sdks/rust/README.md).
 
 ## Configuración
 

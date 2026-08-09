@@ -417,7 +417,7 @@ una segunda semántica de almacenamiento.
 
 ### Fase MI.6 - SDK único
 
-**Estado: IMPLEMENTACIÓN FUNCIONAL COMPLETA; CIERRE PROFUNDO PENDIENTE.**
+**Estado: LISTA PARA RELEASE TECNICO; CIERRE PROFUNDO DE PRODUCTO PENDIENTE.**
 
 **Alcance**
 
@@ -431,16 +431,23 @@ una segunda semántica de almacenamiento.
 **Implementado**
 
 - Cinco pools persistentes, bounded y separados por destino.
+- Builders publicos `UltraKvClientConfig::direct` y
+  `UltraKvClientConfig::unified`, validando solo la superficie de routing
+  seleccionada.
+- `UltraKvClient::pool_for(EngineTarget)` para codigo generico por destino.
 - Adquisición con timeout tipado, lease RAII cancel-safe, reconexión al mismo
   destino y rechazo de endpoints Shared-Nothing duplicados.
 - API idéntica en routing directo y unificado, sin fallback entre destinos.
+- Documentacion de release versionada en `sdks/rust/README.md`.
 
 **Cierre**
 
-- Contract suite idéntica para ambos modos de routing.
-- Tests de ausencia de endpoint, destino incorrecto, conexión caída,
-  backpressure, retry idempotente y shutdown.
-- Snapshots públicos y política de compatibilidad SemVer.
+- Release tecnico del SDK Rust: builders direct/unified, contract tests de
+  ambos modos, reconexion al mismo target, backpressure tipada, no fallback,
+  docs de uso y gate local check/test/clippy/build.
+- Cierre profundo de producto: snapshots publicos de compatibilidad SemVer,
+  RED/USE para pools, retries, reconnect, saturacion y latencia por target,
+  observabilidad E2E y recertificacion global.
 
 ### Fase MI.7 - UnifiedGateway
 

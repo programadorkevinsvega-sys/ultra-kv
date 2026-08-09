@@ -59,7 +59,7 @@ E2E, seguridad de red, release SDK y SDK Node con paridad completa.
 | 4 - Policy Engine | IMPLEMENTADA, NO RECERTIFICADA | Policy, HOT/WARM/COLD/PERSISTENT, matriz 4x4 y alertas locales | Mutation vigente, OTEL y gate pre-Fase 5 |
 | 4.1 - Escritura | IMPLEMENTADA, NO RECERTIFICADA | Pipeline, backpressure, recovery, POSIX, io_uring/O_DIRECT, pools y cobertura total | Soak, OTEL y gate pre-Fase 5 |
 | Pre-5 - Recertificacion | EN IMPLEMENTACION; BLOQUEANTE | Baseline previo full 100%; Miri/chaos/DR/alertas verdes | Recertificar el alcance multi-engine actual, E2E, seguridad, mutation, soak, gates historicos y gate global |
-| 5 - SDK Rust | IMPLEMENTADA FUNCIONALMENTE, NO RECERTIFICADA | SDK Rust v2 direct/unified, pools por motor, cliente sharded y benchmark integrado | API release, docs, observabilidad SDK/gateway, recertificacion pre-Fase 5 y SDK Node completo |
+| 5 - SDK Rust | LISTA PARA RELEASE TECNICO, NO CIERRA PRODUCTO COMPLETO | SDK Rust v2 direct/unified, builders publicos, pools por motor, cliente sharded, docs de release y benchmark integrado | Recertificacion Pre-5, observabilidad E2E SDK/gateway y seguridad de red del producto |
 | 5.1 - Gateways | PARCIAL | Native v2-only listo como contrato nativo; gateway unificado stateless funcional | Command Layer publico, RESP, auth, TLS, rate limiting, health/readiness y contratos externos |
 | 6 - Performance | EN PROGRESO PARCIAL | Criterion, allocation tests, framework comparativo | Runner unico y comparacion mismo protocolo |
 | 7 - Cluster | NO INICIADA | Requisitos iniciales | Node identity, VPC-only, shard map, routing, replicacion, rebalancing y fabric distribuido |
@@ -466,7 +466,7 @@ Evidencia 4.1.E implementada:
 
 ### Fase 5 - SDK Rust profesional
 
-Estado: EN PROGRESO
+Estado: LISTA PARA RELEASE TECNICO; RECERTIFICACION DE PRODUCTO PENDIENTE
 
 La separación de destinos y el SDK común se ejecuta mediante
 `roadmap/motores_independientes_sdk_unificado.md` y ADR 0011. MI.0 está cerrada;
@@ -475,6 +475,11 @@ MI.1-MI.7 están funcionalmente implementadas y no recertificadas globalmente.
 Ya existe:
 
 - `UltraKvClient` con `hot`, `shared_nothing`, `warm`, `cold` y `persistent`.
+- Builders publicos `UltraKvClientConfig::direct` y
+  `UltraKvClientConfig::unified` para configurar clientes release sin depender
+  exclusivamente de `.env`.
+- Selector `UltraKvClient::pool_for(EngineTarget)` para codigo generico por
+  destino.
 - Cinco pools persistentes bounded, cancel-safe y con timeout tipado.
 - Contrato Native v2-only: endpoint directo de 5 bytes, gateway de 6 bytes,
   respuestas ordenadas por conexion y errores tipados.
@@ -490,15 +495,17 @@ Ya existe:
   clave mediante rutas directas y unificadas.
 - Evidencia focal verde en `artifacts/verify/mi1-protocol-foundation/latest.json`
   y `artifacts/verify/mi2-hot-engine/latest.json`.
+- Documentacion de release versionada en `sdks/rust/README.md`.
 
 Pendiente:
 
-- Health/readiness y estado degraded por destino en el gateway.
-- RED/USE para pools SDK/gateway, tracing y caos de backend aislado.
-- Health/readiness y, si se requiere, handshake externo de capacidades sin
-  cambiar el frame Native v2.
-- Ejecutar cobertura canónica vigente, mutation MI.3-MI.7, fuzz, Miri/Loom,
-  recovery, soak NVMe y comparación de overhead directo/unificado.
+- No bloquea el release tecnico del SDK Rust: health/readiness del gateway,
+  RED/USE completo para SDK/gateway, caos de backend aislado, coverage
+  canonica global, mutation MI.3-MI.7, fuzz, Miri/Loom, recovery, soak NVMe y
+  comparacion de overhead directo/unificado.
+- Sigue bloqueando el release production-ready del producto completo:
+  recertificacion Pre-5, seguridad de red, auth/TLS/rate limiting y
+  observabilidad E2E.
 
 ### Fase 5.1 - Gateway publico y seguridad
 

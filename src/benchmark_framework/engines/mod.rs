@@ -575,6 +575,7 @@ async fn start_targeted_hot(
     let current_bin = resolve_ultrakv_binary_with_faults(&NoEngineFaults)?;
     let mut cmd = Command::new(current_bin);
     apply_repository_environment(&mut cmd)?;
+    disable_optional_observability_for_benchmark_child(&mut cmd);
     cmd.current_dir(engine_dir)
         .kill_on_drop(true)
         .env("ULTRA_KV_ENGINE", "hot")
@@ -655,6 +656,7 @@ async fn start_ultrakv_with_runtime_and_faults(
     let mut cmd = Command::new(current_bin);
     let environment_result = apply_repository_environment(&mut cmd);
     faults.resolve(EngineStage::ApplyEnvironment, environment_result)?;
+    disable_optional_observability_for_benchmark_child(&mut cmd);
     let (target, runtime_name, endpoint_key, data_dir_key) = match class {
         StorageClass::Hot => (EngineTarget::Hot, "hot", "ULTRA_KV_HOT_ENDPOINT", None),
         StorageClass::Warm => (
@@ -726,6 +728,14 @@ async fn start_ultrakv_with_runtime_and_faults(
     })
 }
 
+fn disable_optional_observability_for_benchmark_child(command: &mut Command) {
+    command
+        .env("ULTRA_KV_METRICS_ENABLED", "false")
+        .env("ULTRA_KV_LOGGING_ENABLED", "false")
+        .env("ULTRA_KV_OTEL_ENABLED", "false")
+        .env("ULTRA_KV_PROFILING_ENABLED", "false");
+}
+
 fn benchmark_ram_capacity(scenario: ScenarioKind, dataset_size: usize) -> Result<usize> {
     if dataset_size == 0 {
         bail!("RAM benchmark capacity requires a non-zero dataset");
@@ -765,6 +775,7 @@ async fn start_shared_nothing(
 
     let mut cmd = Command::new(current_bin);
     apply_repository_environment(&mut cmd)?;
+    disable_optional_observability_for_benchmark_child(&mut cmd);
     cmd.arg("shared-nothing-server")
         .current_dir(engine_dir)
         .kill_on_drop(true)
