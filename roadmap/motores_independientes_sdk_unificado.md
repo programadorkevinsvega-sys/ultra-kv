@@ -110,6 +110,7 @@ Un gateway stateless expone todos los motores por un solo puerto:
 ```env
 ULTRA_KV_SDK_ROUTING_MODE=unified
 ULTRA_KV_UNIFIED_ENDPOINT=127.0.0.1:6390
+ULTRA_KV_GATEWAY_AUTH_TOKEN=
 ```
 
 ```text
@@ -123,6 +124,9 @@ SDK -> UnifiedGateway :6390
 
 `UnifiedGateway` no es un motor: no contiene registros, políticas, WAL ni
 estado durable. Mantiene pools bounded, aplica backpressure y devuelve errores
+tipados. En Native v2 tambien expone `AUTH`, `HEALTH` y `READY`: `HEALTH`
+comprueba que el gateway responde; `READY` valida el backend solicitado por
+target usando el mismo pool que el trafico de datos.
 tipados por destino. La caída de WARM no debe impedir operaciones HOT.
 
 `ULTRA_KV_ENGINE=all` inicia los cinco motores y el gateway en una sola unidad
@@ -459,7 +463,7 @@ una segunda semántica de almacenamiento.
 - Validar envelope y enrutar por `EngineTarget`.
 - Mantener pools y límites separados para evitar que un motor monopolice el
   gateway.
-- Implementar health, readiness y degradación por destino.
+- Implementar health, readiness, auth de gateway y rate limiting base.
 
 **Implementado**
 
@@ -467,13 +471,18 @@ una segunda semántica de almacenamiento.
   estado de usuario.
 - Pool bounded independiente por destino, backpressure tipada, lease RAII
   cancel-safe y reconexión únicamente al backend original.
+- `AUTH` configurable por conexion, errores deterministas y comparacion de
+  token resistente a timing.
+- `HEALTH` local, `READY` por destino y rate limit por conexion con ventana
+  configurable.
 - Gate focal de saturación y E2E directo/unificado con los cinco motores; el
   proceso real `all` también está cubierto.
 
 **Pendiente funcional antes del cierre**
 
-- Endpoints explícitos de health/readiness y estado degraded por destino.
 - Métricas RED/USE propias del gateway y pruebas de aislamiento ante caída.
+- ACL/cuotas por identidad, TLS nativo opcional y RESP/Command Layer publico si
+  se mantiene como contrato externo.
 
 **Evidencia focal MI.3-MI.7**
 

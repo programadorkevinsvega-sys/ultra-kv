@@ -42,6 +42,7 @@ pub struct UltraKvClientConfig {
     pub cold_endpoint: String,
     pub persistent_endpoint: String,
     pub unified_endpoint: String,
+    pub gateway_auth_token: Option<String>,
     pub pool_size_per_target: usize,
     pub pool_acquire_timeout: Duration,
 }
@@ -71,6 +72,7 @@ impl UltraKvClientConfig {
             cold_endpoint: cold_endpoint.into(),
             persistent_endpoint: persistent_endpoint.into(),
             unified_endpoint: String::new(),
+            gateway_auth_token: None,
             pool_size_per_target,
             pool_acquire_timeout,
         };
@@ -91,6 +93,29 @@ impl UltraKvClientConfig {
             cold_endpoint: String::new(),
             persistent_endpoint: String::new(),
             unified_endpoint: unified_endpoint.into(),
+            gateway_auth_token: None,
+            pool_size_per_target,
+            pool_acquire_timeout,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn unified_authenticated(
+        unified_endpoint: impl Into<String>,
+        gateway_auth_token: impl Into<String>,
+        pool_size_per_target: usize,
+        pool_acquire_timeout: Duration,
+    ) -> KvResult<Self> {
+        let config = Self {
+            routing_mode: SdkRoutingMode::Unified,
+            hot_endpoint: String::new(),
+            shared_nothing_endpoints: Vec::new(),
+            warm_endpoint: String::new(),
+            cold_endpoint: String::new(),
+            persistent_endpoint: String::new(),
+            unified_endpoint: unified_endpoint.into(),
+            gateway_auth_token: Some(gateway_auth_token.into()),
             pool_size_per_target,
             pool_acquire_timeout,
         };
@@ -110,6 +135,7 @@ impl UltraKvClientConfig {
             cold_endpoint: required_env("ULTRA_KV_COLD_ENDPOINT")?,
             persistent_endpoint: required_env("ULTRA_KV_PERSISTENT_ENDPOINT")?,
             unified_endpoint: required_env("ULTRA_KV_UNIFIED_ENDPOINT")?,
+            gateway_auth_token: optional_env("ULTRA_KV_GATEWAY_AUTH_TOKEN")?,
             pool_size_per_target: required_env_parse(
                 "ULTRA_KV_SDK_POOL_SIZE_PER_TARGET",
                 "ULTRA_KV_SDK_POOL_SIZE_PER_TARGET must be usize",
@@ -158,6 +184,13 @@ impl UltraKvClientConfig {
                 "SDK pool size and acquire timeout must be greater than zero",
             ));
         }
+        if let Some(token) = &self.gateway_auth_token
+            && (token.trim().is_empty() || token.len() < 32)
+        {
+            return Err(KvError::InvalidConfig(
+                "SDK gateway auth token must contain at least 32 non-empty bytes",
+            ));
+        }
         Ok(())
     }
 }
@@ -171,6 +204,7 @@ enum EngineClientRoute {
     Gateway {
         endpoint: String,
         target: EngineTarget,
+        auth_token: Option<String>,
     },
     Sharded {
         endpoints: Vec<String>,
@@ -192,8 +226,17 @@ impl EngineClientRoute {
             Self::Single { endpoint, target } => {
                 EngineClient::connect_single(endpoint, *target).await
             }
-            Self::Gateway { endpoint, target } => {
-                EngineClient::connect_gateway(endpoint, *target).await
+            Self::Gateway {
+                endpoint,
+                target,
+                auth_token,
+            } => {
+                EngineClient::connect_gateway_authenticated(
+                    endpoint,
+                    *target,
+                    auth_token.as_deref(),
+                )
+                .await
             }
             Self::Sharded { endpoints, target } => {
                 EngineClient::connect_sharded(endpoints, *target).await
@@ -309,10 +352,21 @@ impl EngineClientPool {
         size: usize,
         acquire_timeout: Duration,
     ) -> KvResult<Self> {
+        Self::connect_gateway_authenticated(endpoint, target, None, size, acquire_timeout).await
+    }
+
+    pub async fn connect_gateway_authenticated(
+        endpoint: &str,
+        target: EngineTarget,
+        auth_token: Option<&str>,
+        size: usize,
+        acquire_timeout: Duration,
+    ) -> KvResult<Self> {
         Self::connect(
             EngineClientRoute::Gateway {
                 endpoint: endpoint.to_string(),
                 target,
+                auth_token: auth_token.map(str::to_string),
             },
             size,
             acquire_timeout,
@@ -415,6 +469,26 @@ impl EngineClientPool {
         result
     }
 
+    pub async fn health(&self) -> KvResult<()> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.health().await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+
+    pub async fn ready(&self) -> KvResult<()> {
+        let lease = self.acquire().await?;
+        let mut slot = self.slot(&lease)?.lock().await;
+        let result = slot.client().await?.ready().await;
+        slot.observe_result(&result);
+        drop(slot);
+        drop(lease);
+        result
+    }
+
     pub async fn set(&self, key: Bytes, value: Bytes, ttl_ms: Option<u64>) -> KvResult<()> {
         let lease = self.acquire().await?;
         let mut slot = self.slot(&lease)?.lock().await;
@@ -496,10 +570,19 @@ impl EngineClient {
     }
 
     pub async fn connect_gateway(addr: &str, target: EngineTarget) -> KvResult<Self> {
-        KvClient::connect_gateway(addr, target)
-            .await
-            .map(Box::new)
-            .map(Self::Single)
+        Self::connect_gateway_authenticated(addr, target, None).await
+    }
+
+    pub async fn connect_gateway_authenticated(
+        addr: &str,
+        target: EngineTarget,
+        auth_token: Option<&str>,
+    ) -> KvResult<Self> {
+        let mut client = KvClient::connect_gateway(addr, target).await?;
+        if let Some(token) = auth_token {
+            client.authenticate(token).await?;
+        }
+        Ok(Self::Single(Box::new(client)))
     }
 
     pub fn target(&self) -> EngineTarget {
@@ -512,6 +595,20 @@ impl EngineClient {
     pub async fn ping(&mut self) -> KvResult<()> {
         match self {
             Self::Single(client) => client.ping().await,
+            Self::Sharded(client) => client.ping().await,
+        }
+    }
+
+    pub async fn health(&mut self) -> KvResult<()> {
+        match self {
+            Self::Single(client) => client.health().await,
+            Self::Sharded(client) => client.ping().await,
+        }
+    }
+
+    pub async fn ready(&mut self) -> KvResult<()> {
+        match self {
+            Self::Single(client) => client.ready().await,
             Self::Sharded(client) => client.ping().await,
         }
     }
@@ -670,33 +767,39 @@ impl UltraKvClient {
     async fn connect_unified(config: UltraKvClientConfig) -> KvResult<Self> {
         let size = config.pool_size_per_target;
         let acquire_timeout = config.pool_acquire_timeout;
-        let hot = EngineClientPool::connect_gateway(
+        let auth_token = config.gateway_auth_token.as_deref();
+        let hot = EngineClientPool::connect_gateway_authenticated(
             &config.unified_endpoint,
             EngineTarget::Hot,
+            auth_token,
             size,
             acquire_timeout,
         );
-        let shared = EngineClientPool::connect_gateway(
+        let shared = EngineClientPool::connect_gateway_authenticated(
             &config.unified_endpoint,
             EngineTarget::SharedNothing,
+            auth_token,
             size,
             acquire_timeout,
         );
-        let warm = EngineClientPool::connect_gateway(
+        let warm = EngineClientPool::connect_gateway_authenticated(
             &config.unified_endpoint,
             EngineTarget::Warm,
+            auth_token,
             size,
             acquire_timeout,
         );
-        let cold = EngineClientPool::connect_gateway(
+        let cold = EngineClientPool::connect_gateway_authenticated(
             &config.unified_endpoint,
             EngineTarget::Cold,
+            auth_token,
             size,
             acquire_timeout,
         );
-        let persistent = EngineClientPool::connect_gateway(
+        let persistent = EngineClientPool::connect_gateway_authenticated(
             &config.unified_endpoint,
             EngineTarget::Persistent,
+            auth_token,
             size,
             acquire_timeout,
         );
@@ -723,6 +826,17 @@ where
     required_env(name)?
         .parse::<T>()
         .map_err(|_| KvError::InvalidConfig(message))
+}
+
+fn optional_env(name: &'static str) -> KvResult<Option<String>> {
+    match env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) => Ok(None),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(KvError::InvalidConfig(
+            "SDK environment must be valid UTF-8",
+        )),
+    }
 }
 
 fn validate_socket_addr(endpoint: &str, message: &'static str) -> KvResult<()> {
@@ -884,6 +998,7 @@ mod tests {
             cold_endpoint: String::from("127.0.0.1:4"),
             persistent_endpoint: String::from("127.0.0.1:5"),
             unified_endpoint: String::from("127.0.0.1:6"),
+            gateway_auth_token: None,
             pool_size_per_target: 0,
             pool_acquire_timeout: Duration::from_millis(1),
         };
@@ -915,9 +1030,28 @@ mod tests {
         assert_eq!(unified.unified_endpoint, "127.0.0.1:9");
         assert!(unified.hot_endpoint.is_empty());
         assert!(unified.shared_nothing_endpoints.is_empty());
+        assert!(unified.gateway_auth_token.is_none());
+
+        let authenticated = UltraKvClientConfig::unified_authenticated(
+            "127.0.0.1:9",
+            "01234567890123456789012345678901",
+            4,
+            Duration::from_millis(25),
+        )
+        .expect("valid authenticated unified SDK config");
+        assert!(authenticated.gateway_auth_token.is_some());
 
         assert!(
             UltraKvClientConfig::unified("not-an-endpoint", 4, Duration::from_millis(25)).is_err()
+        );
+        assert!(
+            UltraKvClientConfig::unified_authenticated(
+                "127.0.0.1:9",
+                "short",
+                4,
+                Duration::from_millis(25),
+            )
+            .is_err()
         );
         assert!(
             UltraKvClientConfig::direct(

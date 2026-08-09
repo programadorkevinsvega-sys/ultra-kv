@@ -60,7 +60,7 @@ E2E, seguridad de red, release SDK y SDK Node con paridad completa.
 | 4.1 - Escritura | IMPLEMENTADA, NO RECERTIFICADA | Pipeline, backpressure, recovery, POSIX, io_uring/O_DIRECT, pools y cobertura total | Soak, OTEL y gate pre-Fase 5 |
 | Pre-5 - Recertificacion | EN IMPLEMENTACION; BLOQUEANTE | Baseline previo full 100%; Miri/chaos/DR/alertas verdes | Recertificar el alcance multi-engine actual, E2E, seguridad, mutation, soak, gates historicos y gate global |
 | 5 - SDK Rust | LISTA PARA RELEASE TECNICO, NO CIERRA PRODUCTO COMPLETO | SDK Rust v2 direct/unified, builders publicos, pools por motor, cliente sharded, docs de release y benchmark integrado | Recertificacion Pre-5, observabilidad E2E SDK/gateway y seguridad de red del producto |
-| 5.1 - Gateways | PARCIAL | Native v2-only listo como contrato nativo; gateway unificado stateless funcional | Command Layer publico, RESP, auth, TLS, rate limiting, health/readiness y contratos externos |
+| 5.1 - Gateways | PARCIAL ALTA | Native v2-only listo como contrato nativo; gateway unificado stateless con AUTH/HEALTH/READY, rate limit por conexion y modo publico fail-closed ante config insegura | Command Layer publico, RESP si se mantiene, ACL granular por identidad, TLS nativo opcional y contratos externos |
 | 6 - Performance | EN PROGRESO PARCIAL | Criterion, allocation tests, framework comparativo | Runner unico y comparacion mismo protocolo |
 | 7 - Cluster | NO INICIADA | Requisitos iniciales | Node identity, VPC-only, shard map, routing, replicacion, rebalancing y fabric distribuido |
 | 8 - Release base | NO INICIADA | Checklist definido | Cerrar todos los gates de produccion single-node |
@@ -509,7 +509,7 @@ Pendiente:
 
 ### Fase 5.1 - Gateway publico y seguridad
 
-Estado: PARCIAL
+Estado: PARCIAL ALTA
 
 Puertos por defecto:
 
@@ -542,18 +542,26 @@ Native v2:
 
 Seguridad minima:
 
-- Auth obligatoria configurable y comparacion resistente a timing.
-- Limites/cuotas por identidad autenticada.
-- Timeout de handshake y negociacion de capacidades.
-- Codigos de error deterministas sin filtrar paths o detalles internos.
-- TLS definido para despliegues fuera de loopback/red confiable.
+- Implementado: auth obligatoria configurable en gateway Native v2 mediante
+  opcode `AUTH`, comparacion resistente a timing y cierre tras credencial
+  invalida.
+- Implementado: `HEALTH` local del gateway y `READY` por `EngineTarget`
+  usando el mismo pool bounded del trafico real.
+- Implementado: rate limit por conexion y ventana fija; el modo publico falla
+  al iniciar si no declara auth, rate limit y terminacion TLS externa.
+- Implementado: codigos de error deterministicos para auth y rate limit sin
+  filtrar paths o detalles internos.
+- Pendiente: cuotas por identidad autenticada, ACL granular, handshake de
+  capacidades, TLS nativo dentro del binario y contrato publico RESP si se
+  mantiene como superficie externa.
 
 Contract tests:
 
-- RESP y Native producen el mismo estado mediante el mismo Command Layer.
-- Auth invalida, capability mismatch, target/opcode invalido, limites de frame
-  y payload corrupto.
-- Fuzzing de ambos parsers sin panic ni asignaciones no acotadas.
+- Implementado: contrato Native v2 para opcodes de control, auth invalida,
+  health/readiness, saturacion de pools y limites de frame actuales.
+- Pendiente: RESP y Native produciendo el mismo estado mediante un Command
+  Layer comun; capability mismatch, ACL granular y fuzzing combinado RESP/Native
+  sin panic ni asignaciones no acotadas.
 
 ### Fase 6 - Concurrencia, observabilidad y performance
 

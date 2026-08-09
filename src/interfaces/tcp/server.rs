@@ -32,6 +32,7 @@ use crate::infrastructure::protocol::{
     V2_MAX_PIPELINE_OPS, V2_RESPONSE_HEADER_BYTES, V2Opcode, V2RequestHeader, V2RequestMode,
     V2Status, append_v2_response_header, parse_v2_set_payload, try_decode_v2_request_header,
 };
+use crate::interfaces::dto::engine_messages::EngineErrorCode;
 use crate::interfaces::dto::messages::DetailedEngineStats;
 use crate::interfaces::dto::v2_wire::{
     append_v2_detailed_stats_response, append_v2_empty_response, append_v2_error_response,
@@ -46,7 +47,7 @@ use crate::shared::network::TCP_BUSY_POLL_MAX_MICROS;
 #[cfg(target_os = "linux")]
 const LINUX_BUSY_POLL_SYSCTL: &str = "/proc/sys/net/core/busy_poll";
 const V2_BATCH_TIME_CHECK_INTERVAL: usize = 32;
-pub const TCP_OPERATIONS: [&str; 8] = [
+pub const TCP_OPERATIONS: [&str; 11] = [
     "ping",
     "get",
     "set",
@@ -55,6 +56,9 @@ pub const TCP_OPERATIONS: [&str; 8] = [
     "set_policy",
     "stats",
     "detailed_stats",
+    "auth",
+    "health",
+    "ready",
 ];
 pub const TCP_REQUEST_DURATION_BUCKETS_SECONDS: [f64; 14] = [
     0.000_05, 0.000_1, 0.000_25, 0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
@@ -1455,6 +1459,9 @@ fn engine_operation_index(opcode: V2Opcode) -> usize {
         V2Opcode::Exists => 4,
         V2Opcode::Stats => 6,
         V2Opcode::DetailedStats => 7,
+        V2Opcode::Auth => 8,
+        V2Opcode::Health => 9,
+        V2Opcode::Ready => 10,
     }
 }
 
@@ -1591,6 +1598,14 @@ where
             }
             append_v2_detailed_stats_response(output, &detailed_stats(engine.stats()))
         }
+        V2Opcode::Auth | V2Opcode::Health | V2Opcode::Ready => append_v2_error_response(
+            output,
+            &KvError::RemoteEngine {
+                code: EngineErrorCode::UNSUPPORTED_OPERATION.as_u16(),
+                message: "gateway control operation is not supported on direct endpoints"
+                    .to_string(),
+            },
+        ),
     };
     encoded.map(|_| false).map_err(io::Error::other)
 }
@@ -1761,7 +1776,7 @@ mod tests {
 
     #[test]
     fn telemetry_dimensions_and_slo_bucket_are_fixed() {
-        assert_eq!(TCP_OPERATIONS.len(), 8);
+        assert_eq!(TCP_OPERATIONS.len(), 11);
         let mut operations = TCP_OPERATIONS.to_vec();
         operations.sort_unstable();
         operations.dedup();
@@ -1929,6 +1944,9 @@ mod tests {
             (V2Opcode::Exists, 4),
             (V2Opcode::Stats, 6),
             (V2Opcode::DetailedStats, 7),
+            (V2Opcode::Auth, 8),
+            (V2Opcode::Health, 9),
+            (V2Opcode::Ready, 10),
         ];
         for (opcode, expected) in operations {
             assert_eq!(engine_operation_index(opcode), expected);

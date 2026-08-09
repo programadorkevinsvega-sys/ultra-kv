@@ -21,6 +21,9 @@ pub enum V2Opcode {
     Ping = 0x05,
     Stats = 0x06,
     DetailedStats = 0x07,
+    Auth = 0x08,
+    Health = 0x09,
+    Ready = 0x0a,
 }
 
 impl V2Opcode {
@@ -33,6 +36,9 @@ impl V2Opcode {
             0x05 => Some(Self::Ping),
             0x06 => Some(Self::Stats),
             0x07 => Some(Self::DetailedStats),
+            0x08 => Some(Self::Auth),
+            0x09 => Some(Self::Health),
+            0x0a => Some(Self::Ready),
             _ => None,
         }
     }
@@ -444,6 +450,9 @@ mod tests {
             V2Opcode::Ping,
             V2Opcode::Stats,
             V2Opcode::DetailedStats,
+            V2Opcode::Auth,
+            V2Opcode::Health,
+            V2Opcode::Ready,
         ]
         .into_iter()
         .enumerate()

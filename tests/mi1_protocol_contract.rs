@@ -151,6 +151,9 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
                     )
                     .expect("encode DETAILED_STATS response");
                 }
+                V2Opcode::Auth | V2Opcode::Health | V2Opcode::Ready => {
+                    panic!("gateway control opcodes are not part of the direct SDK contract")
+                }
             }
             stream
                 .write_all(&response_frame)

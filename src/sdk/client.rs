@@ -39,6 +39,9 @@ pub struct KvClient {
 #[derive(Clone, Copy)]
 enum V2RequestRef<'request> {
     Ping,
+    Auth(&'request [u8]),
+    Health,
+    Ready,
     Get(&'request [u8]),
     Set {
         key: &'request [u8],
@@ -55,6 +58,9 @@ impl V2RequestRef<'_> {
     const fn opcode(self) -> V2Opcode {
         match self {
             Self::Ping => V2Opcode::Ping,
+            Self::Auth(_) => V2Opcode::Auth,
+            Self::Health => V2Opcode::Health,
+            Self::Ready => V2Opcode::Ready,
             Self::Get(_) => V2Opcode::Get,
             Self::Set { .. } => V2Opcode::Set,
             Self::Del(_) => V2Opcode::Del,
@@ -115,6 +121,21 @@ impl KvClient {
 
     pub async fn ping(&mut self) -> KvResult<()> {
         parse_ping_response(self.send_ref(V2RequestRef::Ping).await?)
+    }
+
+    pub async fn authenticate(&mut self, token: &str) -> KvResult<()> {
+        parse_ack_response(
+            self.send_ref(V2RequestRef::Auth(token.as_bytes())).await?,
+            "auth",
+        )
+    }
+
+    pub async fn health(&mut self) -> KvResult<()> {
+        parse_ping_response(self.send_ref(V2RequestRef::Health).await?)
+    }
+
+    pub async fn ready(&mut self) -> KvResult<()> {
+        parse_ping_response(self.send_ref(V2RequestRef::Ready).await?)
     }
 
     pub async fn set(&mut self, key: Bytes, value: Bytes, ttl_ms: Option<u64>) -> KvResult<()> {
@@ -279,6 +300,9 @@ fn append_request_frame(
 ) -> KvResult<()> {
     match request {
         V2RequestRef::Ping => append_empty_request(output, mode, V2Opcode::Ping),
+        V2RequestRef::Auth(token) => append_key_request(output, mode, V2Opcode::Auth, token),
+        V2RequestRef::Health => append_empty_request(output, mode, V2Opcode::Health),
+        V2RequestRef::Ready => append_empty_request(output, mode, V2Opcode::Ready),
         V2RequestRef::Get(key) => append_key_request(output, mode, V2Opcode::Get, key),
         V2RequestRef::Set { key, value, ttl_ms } => {
             let payload_len = V2_SET_PREFIX_BYTES
@@ -321,6 +345,10 @@ fn decode_response(opcode: V2Opcode, status: V2Status, payload: Bytes) -> KvResu
     }
     match (opcode, status) {
         (V2Opcode::Ping, V2Status::Ok) if payload.is_empty() => Ok(EngineResponse::Pong),
+        (V2Opcode::Health | V2Opcode::Ready, V2Status::Ok) if payload.is_empty() => {
+            Ok(EngineResponse::Pong)
+        }
+        (V2Opcode::Auth, V2Status::Ok) if payload.is_empty() => Ok(EngineResponse::Ack),
         (V2Opcode::Set, V2Status::Ok) if payload.is_empty() => Ok(EngineResponse::Ack),
         (V2Opcode::Get, V2Status::NotFound) if payload.is_empty() => {
             Ok(EngineResponse::Value { value: None })
@@ -505,6 +533,14 @@ mod tests {
         assert_eq!(
             decode_response(V2Opcode::Get, V2Status::NotFound, Bytes::new(),).expect("miss"),
             EngineResponse::Value { value: None }
+        );
+        assert_eq!(
+            decode_response(V2Opcode::Auth, V2Status::Ok, Bytes::new()).expect("auth"),
+            EngineResponse::Ack
+        );
+        assert_eq!(
+            decode_response(V2Opcode::Ready, V2Status::Ok, Bytes::new()).expect("ready"),
+            EngineResponse::Pong
         );
         assert!(
             decode_response(V2Opcode::Ping, V2Status::Value, Bytes::from_static(b"bad")).is_err()

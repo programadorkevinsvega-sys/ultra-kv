@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::{Buf, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,6 +16,7 @@ use crate::infrastructure::protocol::{
     MAX_PROTOCOL_FRAME_BYTES, V2_GATEWAY_REQUEST_HEADER_BYTES, V2Opcode, V2RequestMode, V2Status,
     parse_v2_set_payload, try_decode_v2_request_header,
 };
+use crate::interfaces::dto::engine_messages::EngineErrorCode;
 use crate::interfaces::dto::v2_wire::{
     append_v2_detailed_stats_response, append_v2_empty_response, append_v2_error_response,
     append_v2_response, append_v2_stats_response,
@@ -35,7 +36,34 @@ pub struct UnifiedGatewayConfig {
     pub idle_timeout: Duration,
     pub io_timeout: Duration,
     pub shutdown_grace: Duration,
+    pub public_mode: bool,
+    pub tls_mode: GatewayTlsMode,
+    pub auth_required: bool,
+    pub auth_token: Option<String>,
+    pub rate_limit_requests_per_window: usize,
+    pub rate_limit_window: Duration,
     pub routes: UltraKvClientConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayTlsMode {
+    Off,
+    External,
+}
+
+impl GatewayTlsMode {
+    fn parse(value: &str) -> KvResult<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "external" => Ok(Self::External),
+            "native" => Err(KvError::InvalidConfig(
+                "native gateway TLS is not implemented; use external TLS termination",
+            )),
+            _ => Err(KvError::InvalidConfig(
+                "ULTRA_KV_GATEWAY_TLS_MODE must be off or external",
+            )),
+        }
+    }
 }
 
 impl UnifiedGatewayConfig {
@@ -56,6 +84,16 @@ impl UnifiedGatewayConfig {
             idle_timeout: Duration::from_millis(required_u64("ULTRA_KV_TCP_IDLE_TIMEOUT_MS")?),
             io_timeout: Duration::from_millis(required_u64("ULTRA_KV_TCP_IO_TIMEOUT_MS")?),
             shutdown_grace: Duration::from_millis(required_u64("ULTRA_KV_SHUTDOWN_GRACE_MS")?),
+            public_mode: required_bool("ULTRA_KV_GATEWAY_PUBLIC_MODE")?,
+            tls_mode: GatewayTlsMode::parse(&required_env("ULTRA_KV_GATEWAY_TLS_MODE")?)?,
+            auth_required: required_bool("ULTRA_KV_GATEWAY_AUTH_REQUIRED")?,
+            auth_token: optional_env("ULTRA_KV_GATEWAY_AUTH_TOKEN")?,
+            rate_limit_requests_per_window: required_usize(
+                "ULTRA_KV_GATEWAY_RATE_LIMIT_REQUESTS_PER_WINDOW",
+            )?,
+            rate_limit_window: Duration::from_millis(required_u64(
+                "ULTRA_KV_GATEWAY_RATE_LIMIT_WINDOW_MS",
+            )?),
             routes: UltraKvClientConfig::from_env()?,
         };
         config.validate()?;
@@ -84,7 +122,96 @@ impl UnifiedGatewayConfig {
                 "gateway frame size exceeds protocol bounds",
             ));
         }
+        if self.rate_limit_requests_per_window > 0 && self.rate_limit_window.is_zero() {
+            return Err(KvError::InvalidConfig(
+                "gateway rate-limit window must be greater than zero when rate limiting is enabled",
+            ));
+        }
+        if let Some(token) = &self.auth_token {
+            validate_gateway_token(token)?;
+        }
+        if self.auth_required && self.auth_token.is_none() {
+            return Err(KvError::InvalidConfig(
+                "ULTRA_KV_GATEWAY_AUTH_TOKEN is required when gateway auth is enabled",
+            ));
+        }
+        if self.public_mode {
+            if self.tls_mode == GatewayTlsMode::Off {
+                return Err(KvError::InvalidConfig(
+                    "public gateway mode requires TLS termination",
+                ));
+            }
+            if !self.auth_required {
+                return Err(KvError::InvalidConfig(
+                    "public gateway mode requires authentication",
+                ));
+            }
+            if self.rate_limit_requests_per_window == 0 {
+                return Err(KvError::InvalidConfig(
+                    "public gateway mode requires a non-zero rate limit",
+                ));
+            }
+        }
         self.routes.validate()
+    }
+}
+
+fn validate_gateway_token(token: &str) -> KvResult<()> {
+    if token.trim().is_empty() || token.len() < 32 {
+        return Err(KvError::InvalidConfig(
+            "gateway auth token must contain at least 32 non-empty bytes",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GatewayRateLimitConfig {
+    requests_per_window: usize,
+    window: Duration,
+}
+
+impl GatewayRateLimitConfig {
+    fn disabled() -> Self {
+        Self {
+            requests_per_window: 0,
+            window: Duration::from_secs(1),
+        }
+    }
+
+    fn enabled(self) -> bool {
+        self.requests_per_window > 0
+    }
+}
+
+struct GatewayRateLimiter {
+    config: GatewayRateLimitConfig,
+    window_started: Instant,
+    requests: usize,
+}
+
+impl GatewayRateLimiter {
+    fn new(config: GatewayRateLimitConfig, now: Instant) -> Self {
+        Self {
+            config,
+            window_started: now,
+            requests: 0,
+        }
+    }
+
+    fn allow(&mut self, now: Instant) -> bool {
+        if !self.config.enabled() {
+            return true;
+        }
+        if now.duration_since(self.window_started) >= self.config.window {
+            self.window_started = now;
+            self.requests = 0;
+        }
+        if self.requests >= self.config.requests_per_window {
+            return false;
+        }
+        self.requests += 1;
+        true
     }
 }
 
@@ -367,8 +494,20 @@ impl UnifiedGateway {
         info!(
             endpoint = %self.config.bind_addr,
             pool_size_per_target = self.config.pool_size_per_target,
+            public_mode = self.config.public_mode,
+            auth_required = self.config.auth_required,
+            rate_limit_requests_per_window = self.config.rate_limit_requests_per_window,
             "unified gateway listening"
         );
+        let auth_token = self.config.auth_token.as_deref().map(Arc::<str>::from);
+        let rate_limit = if self.config.rate_limit_requests_per_window == 0 {
+            GatewayRateLimitConfig::disabled()
+        } else {
+            GatewayRateLimitConfig {
+                requests_per_window: self.config.rate_limit_requests_per_window,
+                window: self.config.rate_limit_window,
+            }
+        };
 
         loop {
             tokio::select! {
@@ -389,6 +528,9 @@ impl UnifiedGateway {
                         idle_timeout: self.config.idle_timeout,
                         io_timeout: self.config.io_timeout,
                         shutdown: connection_shutdown.clone(),
+                        auth_required: self.config.auth_required,
+                        auth_token: auth_token.clone(),
+                        rate_limit,
                     };
                     connections.spawn(run_gateway_connection(stream, context, permit));
                 }
@@ -420,6 +562,23 @@ struct GatewayConnectionContext {
     idle_timeout: Duration,
     io_timeout: Duration,
     shutdown: CancellationToken,
+    auth_required: bool,
+    auth_token: Option<Arc<str>>,
+    rate_limit: GatewayRateLimitConfig,
+}
+
+struct GatewayConnectionState {
+    authenticated: bool,
+    rate_limiter: GatewayRateLimiter,
+}
+
+impl GatewayConnectionState {
+    fn new(context: &GatewayConnectionContext) -> Self {
+        Self {
+            authenticated: !context.auth_required,
+            rate_limiter: GatewayRateLimiter::new(context.rate_limit, Instant::now()),
+        }
+    }
 }
 
 async fn run_gateway_connection(
@@ -430,30 +589,136 @@ async fn run_gateway_connection(
     stream.set_nodelay(true)?;
     let mut read_buffer = BytesMut::with_capacity(8 * 1024);
     let mut write_buffer = BytesMut::with_capacity(8 * 1024);
+    let mut state = GatewayConnectionState::new(&context);
 
     loop {
         let Some(header) = read_gateway_frame(&mut stream, &mut read_buffer, &context).await?
         else {
             break;
         };
-        let target = header
-            .target
-            .ok_or_else(|| io::Error::other("gateway v2 frame has no target"))?;
         let payload = &read_buffer[V2_GATEWAY_REQUEST_HEADER_BYTES..header.frame_len];
         write_buffer.clear();
-        let response = context
-            .pools
-            .for_target(target)
-            .execute_v2(header.opcode, payload, &mut write_buffer)
-            .await;
-        response.map_err(io::Error::other)?;
+        let close_after_response =
+            process_gateway_frame(header, payload, &context, &mut state, &mut write_buffer)
+                .await
+                .map_err(io::Error::other)?;
         read_buffer.advance(header.frame_len);
         timeout(context.io_timeout, stream.write_all(&write_buffer))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway write timed out"))??;
+        if close_after_response {
+            break;
+        }
     }
     drop(connection_permit);
     Ok(())
+}
+
+async fn process_gateway_frame(
+    header: crate::infrastructure::protocol::V2RequestHeader,
+    payload: &[u8],
+    context: &GatewayConnectionContext,
+    state: &mut GatewayConnectionState,
+    output: &mut BytesMut,
+) -> KvResult<bool> {
+    if !state.rate_limiter.allow(Instant::now()) {
+        append_gateway_error(
+            output,
+            EngineErrorCode::RATE_LIMITED,
+            "gateway connection rate limit exceeded",
+        )?;
+        return Ok(false);
+    }
+    match header.opcode {
+        V2Opcode::Health => {
+            require_empty_payload(payload)?;
+            append_v2_empty_response(output, V2Status::Ok)?;
+            Ok(false)
+        }
+        V2Opcode::Ready => {
+            require_empty_payload(payload)?;
+            let target = header
+                .target
+                .ok_or(KvError::Protocol("gateway readiness frame has no target"))?;
+            context
+                .pools
+                .for_target(target)
+                .execute_v2(V2Opcode::Ping, &[], output)
+                .await?;
+            Ok(false)
+        }
+        V2Opcode::Auth => {
+            if !context.auth_required {
+                state.authenticated = true;
+                append_v2_empty_response(output, V2Status::Ok)?;
+                return Ok(false);
+            }
+            let Some(token) = context.auth_token.as_deref() else {
+                append_gateway_error(
+                    output,
+                    EngineErrorCode::AUTHENTICATION,
+                    "gateway authentication is not configured",
+                )?;
+                return Ok(true);
+            };
+            if constant_time_eq(payload, token.as_bytes()) {
+                state.authenticated = true;
+                append_v2_empty_response(output, V2Status::Ok)?;
+                Ok(false)
+            } else {
+                append_gateway_error(
+                    output,
+                    EngineErrorCode::AUTHENTICATION,
+                    "gateway authentication failed",
+                )?;
+                Ok(true)
+            }
+        }
+        _ if !state.authenticated => {
+            append_gateway_error(
+                output,
+                EngineErrorCode::AUTHENTICATION,
+                "gateway authentication required",
+            )?;
+            Ok(false)
+        }
+        _ => {
+            let target = header
+                .target
+                .ok_or(KvError::Protocol("gateway v2 frame has no target"))?;
+            context
+                .pools
+                .for_target(target)
+                .execute_v2(header.opcode, payload, output)
+                .await?;
+            Ok(false)
+        }
+    }
+}
+
+fn append_gateway_error(
+    output: &mut BytesMut,
+    code: EngineErrorCode,
+    message: &'static str,
+) -> KvResult<usize> {
+    append_v2_error_response(
+        output,
+        &KvError::RemoteEngine {
+            code: code.as_u16(),
+            message: message.to_string(),
+        },
+    )
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (left, right) in left.iter().zip(right) {
+        diff |= left ^ right;
+    }
+    diff == 0
 }
 
 async fn read_gateway_frame(
@@ -541,6 +806,11 @@ async fn execute_v2_request(
             require_empty_payload(payload)?;
             append_v2_detailed_stats_response(output, &client.detailed_stats().await?)
         }
+        V2Opcode::Auth | V2Opcode::Health | V2Opcode::Ready => append_gateway_error(
+            output,
+            EngineErrorCode::UNSUPPORTED_OPERATION,
+            "gateway control operation is not supported by backend pools",
+        ),
     };
     result.map(|_| ())
 }
@@ -587,17 +857,39 @@ fn required_u64(name: &'static str) -> KvResult<u64> {
         .map_err(|_| KvError::Message(format!("{name} must be u64")))
 }
 
+fn required_bool(name: &'static str) -> KvResult<bool> {
+    match required_env(name)?.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => Err(KvError::InvalidConfig("gateway boolean setting is invalid")),
+    }
+}
+
+fn optional_env(name: &'static str) -> KvResult<Option<String>> {
+    match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) => Ok(None),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(KvError::InvalidConfig(
+            "gateway environment setting must be valid UTF-8",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use bytes::{Buf, BytesMut};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
 
-    use super::{GatewayPool, GatewayRoute};
+    use super::{
+        GatewayPool, GatewayRateLimitConfig, GatewayRateLimiter, GatewayRoute, GatewayTlsMode,
+        UnifiedGatewayConfig, constant_time_eq,
+    };
     use crate::infrastructure::protocol::{
         V2_DIRECT_REQUEST_HEADER_BYTES, V2_RESPONSE_HEADER_BYTES, V2Opcode, V2RequestMode,
         V2Status, try_decode_v2_request_header, try_decode_v2_response_header,
@@ -606,6 +898,75 @@ mod tests {
     use crate::interfaces::dto::v2_wire::{append_v2_empty_response, decode_v2_error_payload};
     use crate::shared::engine_target::EngineTarget;
     use crate::shared::error::KvError;
+
+    fn sdk_routes() -> crate::sdk::UltraKvClientConfig {
+        crate::sdk::UltraKvClientConfig::direct(
+            "127.0.0.1:1",
+            ["127.0.0.1:2"],
+            "127.0.0.1:3",
+            "127.0.0.1:4",
+            "127.0.0.1:5",
+            1,
+            Duration::from_millis(10),
+        )
+        .expect("routes")
+    }
+
+    fn gateway_config() -> UnifiedGatewayConfig {
+        UnifiedGatewayConfig {
+            bind_addr: String::from("127.0.0.1:0"),
+            pool_size_per_target: 1,
+            pool_acquire_timeout: Duration::from_millis(10),
+            max_connections: 8,
+            max_frame_bytes: 1024,
+            idle_timeout: Duration::from_secs(1),
+            io_timeout: Duration::from_secs(1),
+            shutdown_grace: Duration::from_secs(1),
+            public_mode: false,
+            tls_mode: GatewayTlsMode::Off,
+            auth_required: false,
+            auth_token: None,
+            rate_limit_requests_per_window: 0,
+            rate_limit_window: Duration::from_secs(1),
+            routes: sdk_routes(),
+        }
+    }
+
+    #[test]
+    fn gateway_public_mode_requires_tls_auth_and_rate_limit() {
+        let mut config = gateway_config();
+        config.public_mode = true;
+        assert!(config.validate().is_err());
+
+        config.tls_mode = GatewayTlsMode::External;
+        assert!(config.validate().is_err());
+
+        config.auth_required = true;
+        config.auth_token = Some(String::from("01234567890123456789012345678901"));
+        assert!(config.validate().is_err());
+
+        config.rate_limit_requests_per_window = 64;
+        assert!(config.validate().is_ok());
+        assert!(GatewayTlsMode::parse("native").is_err());
+    }
+
+    #[test]
+    fn gateway_rate_limiter_is_connection_local_and_window_bounded() {
+        let now = Instant::now();
+        let mut limiter = GatewayRateLimiter::new(
+            GatewayRateLimitConfig {
+                requests_per_window: 2,
+                window: Duration::from_secs(1),
+            },
+            now,
+        );
+        assert!(limiter.allow(now));
+        assert!(limiter.allow(now));
+        assert!(!limiter.allow(now));
+        assert!(limiter.allow(now + Duration::from_secs(1)));
+        assert!(constant_time_eq(b"same", b"same"));
+        assert!(!constant_time_eq(b"same", b"different"));
+    }
 
     async fn receive_ping(stream: &mut TcpStream, read_buffer: &mut BytesMut) -> io::Result<()> {
         loop {

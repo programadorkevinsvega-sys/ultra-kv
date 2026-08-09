@@ -67,18 +67,18 @@ autoriza a declarar cumplimiento ni cierre de fase.
 |---|---|---|---|
 | 1.1 Unitarias | FAIL temporal. El baseline anterior cubria 100%, y el motor shared-nothing tiene tests focales verdes. | Regenerar cobertura full para incluir puerto, motor, servidor, SDK, routing y composition root nuevos. | Pre-5 |
 | 1.2 Integracion | Parcial alta single-node/TCP/disk y config OTEL. | Ejecutar exportacion end-to-end; luego integrar gateways, RESP, cluster y servicios futuros. | Pre-5, 5, 5.1, 7 |
-| 1.3 Property-based | Parcial. Hay `proptest` en parser, almacenamiento y politicas. | Propiedades para RESP, auth, ACL, cluster, realtime, documentos y analytics. | 5.1, 7, 9-11 |
+| 1.3 Property-based | Parcial. Hay `proptest` en parser, almacenamiento y politicas. | Propiedades adicionales para RESP, ACL, cluster, realtime, documentos y analytics; auth/rate-limit Native v2 ya tiene cobertura determinista focal. | 5.1, 7, 9-11 |
 | 1.4 Idempotency/replay | Parcial alta en Bitcask/WARM. | Idempotency por request/command externo, eventos, SDK retries y realtime. | 5, 5.1, 10 |
 | 1.5 Snapshot | Parcial. Hay snapshots de contrato nativo v2. | Snapshots de RESP, API publica, SDK Node y formatos operativos versionados. | 5, 5.1 |
-| 1.6 Loom/concurrencia | Parcial. Hay cobertura de atomics y pipeline WARM. | Modelar rutas nuevas: auth/rate limit, pools SDK, cluster routing y replicacion. | 5-7 |
+| 1.6 Loom/concurrencia | Parcial. Hay cobertura de atomics y pipeline WARM. | Modelar rutas nuevas: rate limit/auth bajo concurrencia real, pools SDK, cluster routing y replicacion. | 5-7 |
 | 1.7 Mutation | Parcial. Muchas fases verdes. | Reejecutar 4.D hasta cero sobrevivientes y exigir mutation para fases nuevas. | 4.D, cada fase |
 | 1.8 Fuzzing | Parcial alta en entradas KV actuales. | Fuzz para RESP, TLS framing si aplica, ACL, documentos, realtime y analytics. | 5.1, 9-11 |
 | 1.9 Miri | PASS actual. 20 pruebas sobre direct I/O, protocolo, cache e histogramas. | Reabrir al introducir nuevo `unsafe` o contrato de memoria. | Cada fase aplicable |
-| 1.10 Contract testing | Parcial. Contrato nativo v2 local. | Contratos publicos para SDK Rust/Node, RESP compatibility y contratos entre SDK/gateway/servidor. | 5, 5.1 |
+| 1.10 Contract testing | Parcial alta. Contrato nativo v2 local y opcodes gateway `AUTH`/`HEALTH`/`READY` cubiertos. | Contratos publicos para SDK Rust/Node, RESP compatibility y contratos entre SDK/gateway/servidor. | 5, 5.1 |
 | 1.11 Load/stress/soak | Parcial. Hay scripts y benchmarks. | Stress ceiling formal, soak largo reproducible, >RAM vigente y reportes comparables. | 4.1.E, 6 |
 | 1.12 Chaos | PASS para single-node: EAGAIN, short writes, CQE, ENOSPC, fallos de rotacion/compaction, saturacion, SIGKILL y recovery. | Chaos de red/particiones se vuelve aplicable al existir cluster. | 7 |
 | 1.13 Integridad de datos | Parcial alta local. | Reconciliacion periodica, cluster consistency, documentos, realtime y analytics. | 7, 9-11 |
-| 1.14 Security testing | Parcial. `clippy`/`cargo-deny` y gates de fase. | `cargo-audit` explicito, `cargo-geiger`, auth/TLS/ACL/rate-limit y secrets scanning. | 5.1, 8 |
+| 1.14 Security testing | Parcial. `clippy`/`cargo-deny`, gates de fase y controles focales de auth/rate-limit gateway Native v2. | `cargo-audit` explicito, `cargo-geiger`, TLS nativo, ACL granular, cuotas por identidad y secrets scanning. | 5.1, 8 |
 | 1.15 DR/restore drills | PASS local: checksum exacto, corrupcion fail-closed, RPO 0 y RTO < 30 s. | Repetir en staging y backup externo cuando exista despliegue. | 8 |
 | 1.16 Smoke post-deploy | Parcial local. | Smoke automatico post-deploy con version, entorno y rollback documentado. | 8 |
 | 1.17 E2E | Parcial KV/TCP; smoke OTEL automatizado pero no ejecutado. | Ejecutar el smoke Docker y ampliar a capacidades futuras cuando existan. | Pre-5, 5.1, 8-11 |
@@ -133,8 +133,9 @@ Estos puntos no tienen implementacion real en el repo actual:
   implementados, pero falta validarlos end-to-end y medir overhead/drops.
 - E2E: existe cobertura KV/TCP, pero no flujos completos con gateway, SDK,
   auth/TLS, RESP, cluster ni capas futuras.
-- Security: hay higiene Rust, pero falta probar controles reales porque auth,
-  TLS, ACL y rate-limit son fases futuras.
+- Security: hay higiene Rust y controles focales de auth/rate-limit en gateway
+  Native v2; faltan TLS nativo, ACL granular, cuotas por identidad y pruebas
+  E2E adversariales.
 
 ## Regla De Cobertura Total
 

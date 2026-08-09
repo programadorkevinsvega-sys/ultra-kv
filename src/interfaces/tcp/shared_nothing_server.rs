@@ -30,6 +30,7 @@ use crate::infrastructure::protocol::{
     MAX_PROTOCOL_FRAME_BYTES, V2_DIRECT_REQUEST_HEADER_BYTES, V2_SET_PREFIX_BYTES, V2Opcode,
     V2RequestMode, V2Status, parse_v2_set_payload, try_decode_v2_request_header,
 };
+use crate::interfaces::dto::engine_messages::EngineErrorCode;
 #[cfg(test)]
 use crate::interfaces::dto::engine_messages::{
     BorrowedEngineRequest, EngineResponse, engine_error_response,
@@ -783,7 +784,12 @@ fn execute_shared_v2_request(
     let request_key = match opcode {
         V2Opcode::Get | V2Opcode::Del | V2Opcode::Exists => Some(payload),
         V2Opcode::Set => set.as_ref().map(|set| set.key),
-        V2Opcode::Ping | V2Opcode::Stats | V2Opcode::DetailedStats => {
+        V2Opcode::Ping
+        | V2Opcode::Stats
+        | V2Opcode::DetailedStats
+        | V2Opcode::Auth
+        | V2Opcode::Health
+        | V2Opcode::Ready => {
             if payload.is_empty() {
                 None
             } else {
@@ -846,6 +852,14 @@ fn execute_shared_v2_request(
         V2Opcode::DetailedStats => {
             append_v2_detailed_stats_response(output, &detailed_stats(engine.stats(now_ms())))
         }
+        V2Opcode::Auth | V2Opcode::Health | V2Opcode::Ready => append_v2_error_response(
+            output,
+            &KvError::RemoteEngine {
+                code: EngineErrorCode::UNSUPPORTED_OPERATION.as_u16(),
+                message: "gateway control operation is not supported on direct endpoints"
+                    .to_string(),
+            },
+        ),
     };
     encoded.map(|_| false)
 }
@@ -863,6 +877,9 @@ fn v2_operation_index(opcode: V2Opcode) -> usize {
         V2Opcode::Exists => 4,
         V2Opcode::Stats => 6,
         V2Opcode::DetailedStats => 7,
+        V2Opcode::Auth => 8,
+        V2Opcode::Health => 9,
+        V2Opcode::Ready => 10,
     }
 }
 

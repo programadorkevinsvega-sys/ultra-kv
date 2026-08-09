@@ -46,7 +46,7 @@ pub use interfaces::dto::engine_messages::{
     BorrowedEngineRequest, EngineErrorCode, EngineRequest, EngineResponse,
 };
 pub use interfaces::dto::messages::DetailedEngineStats;
-pub use interfaces::tcp::{UnifiedGateway, UnifiedGatewayConfig};
+pub use interfaces::tcp::{GatewayTlsMode, UnifiedGateway, UnifiedGatewayConfig};
 pub use sdk::{
     EngineClient, EngineClientPool, EngineStatsResponse, KvClient, SdkRoutingMode, ShardedKvClient,
     UltraKvClient, UltraKvClientConfig,

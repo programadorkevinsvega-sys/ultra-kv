@@ -645,6 +645,12 @@ async fn main_binary_all_runs_five_independent_engines_and_the_unified_gateway()
         .env("ULTRA_KV_ALLOW_BUFFERED_STORAGE", "true")
         .env("ULTRA_KV_SDK_POOL_SIZE_PER_TARGET", "1")
         .env("ULTRA_KV_GATEWAY_POOL_SIZE_PER_TARGET", "1")
+        .env("ULTRA_KV_GATEWAY_PUBLIC_MODE", "false")
+        .env("ULTRA_KV_GATEWAY_TLS_MODE", "off")
+        .env("ULTRA_KV_GATEWAY_AUTH_REQUIRED", "false")
+        .env("ULTRA_KV_GATEWAY_AUTH_TOKEN", "")
+        .env("ULTRA_KV_GATEWAY_RATE_LIMIT_REQUESTS_PER_WINDOW", "0")
+        .env("ULTRA_KV_GATEWAY_RATE_LIMIT_WINDOW_MS", "1000")
         .env("ULTRA_KV_LOGGING_ENABLED", "false")
         .env("ULTRA_KV_METRICS_ENABLED", "false")
         .env("ULTRA_KV_OTEL_ENABLED", "false")
@@ -661,6 +667,7 @@ async fn main_binary_all_runs_five_independent_engines_and_the_unified_gateway()
         cold_endpoint,
         persistent_endpoint,
         unified_endpoint: unified_endpoint.clone(),
+        gateway_auth_token: None,
         pool_size_per_target: 1,
         pool_acquire_timeout: Duration::from_millis(100),
     };

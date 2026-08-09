@@ -253,11 +253,19 @@ Para pasar por el gateway:
 ```dotenv
 ULTRA_KV_SDK_ROUTING_MODE=unified
 ULTRA_KV_UNIFIED_ENDPOINT=127.0.0.1:6390
+ULTRA_KV_GATEWAY_AUTH_TOKEN=
 ```
 
 Una reconexión puede volver a intentar el mismo endpoint, pero nunca cambia el
 destino. Los pools tienen tamaño y timeout de adquisición explícitos para que
 la saturación sea observable y acotada.
+
+El gateway nativo v2 soporta operaciones de control `AUTH`, `HEALTH` y
+`READY`. `HEALTH` valida que el proceso gateway responda; `READY` comprueba el
+backend del `EngineTarget` solicitado mediante el mismo pool bounded usado por
+tráfico real. En modo público (`ULTRA_KV_GATEWAY_PUBLIC_MODE=true`) la
+configuración falla si no hay autenticación, rate limit y terminación TLS
+externa declarada. TLS nativo dentro del binario todavía no está implementado.
 
 La guía de release del SDK Rust está en
 [`sdks/rust/README.md`](sdks/rust/README.md).
@@ -273,7 +281,7 @@ No duplique sus valores como defaults ocultos en scripts o servicios.
 |---|---|
 | Runtime | `ULTRA_KV_ENGINE`, `ULTRA_KV_RUNTIME_WORKER_THREADS`, `ULTRA_KV_RUNTIME_WORKER_AFFINITY`, `ULTRA_KV_RUNTIME_GLOBAL_QUEUE_INTERVAL`, `ULTRA_KV_RUNTIME_EVENT_INTERVAL` |
 | Endpoints | `ULTRA_KV_HOT_ENDPOINT`, `ULTRA_KV_SHARED_NOTHING_ENDPOINTS`, `ULTRA_KV_WARM_ENDPOINT`, `ULTRA_KV_COLD_ENDPOINT`, `ULTRA_KV_PERSISTENT_ENDPOINT`, `ULTRA_KV_UNIFIED_ENDPOINT` |
-| SDK y gateway | `ULTRA_KV_SDK_ROUTING_MODE`, `ULTRA_KV_SDK_POOL_SIZE_PER_TARGET`, `ULTRA_KV_GATEWAY_POOL_SIZE_PER_TARGET` y sus timeouts |
+| SDK y gateway | `ULTRA_KV_SDK_ROUTING_MODE`, `ULTRA_KV_SDK_POOL_SIZE_PER_TARGET`, `ULTRA_KV_GATEWAY_POOL_SIZE_PER_TARGET`, auth/rate-limit del gateway y sus timeouts |
 | Límites TCP | `ULTRA_KV_TCP_MAX_CONNECTIONS`, `ULTRA_KV_TCP_MAX_FRAME_BYTES`, timeouts, límites de pipeline v1 y `ULTRA_KV_TCP_BUSY_POLL_MICROS` |
 | Memoria | `ULTRA_KV_MEMORY_LIMIT`, `ULTRA_KV_MEMORY_RESERVE`, `ULTRA_KV_CACHE_MAX_ENTRIES` |
 | WARM | capacidad de cola, workers, timeout de admisión, retries y límites de batching WAL |

@@ -7,4 +7,4 @@ pub use shared_nothing_server::{
     MAX_SHARED_NOTHING_SHARDS, SharedNothingServer, SharedNothingServerConfig,
     run_shared_nothing_server, run_shared_nothing_server_from_env,
 };
-pub use unified_gateway::{UnifiedGateway, UnifiedGatewayConfig};
+pub use unified_gateway::{GatewayTlsMode, UnifiedGateway, UnifiedGatewayConfig};

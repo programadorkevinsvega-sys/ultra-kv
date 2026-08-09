@@ -18,8 +18,8 @@ use ultra_kv::interfaces::tcp::{
     SharedNothingServer, SharedNothingServerConfig, TcpKvServer, TcpServerConfig,
 };
 use ultra_kv::{
-    EngineTarget, KvEngine, KvResult, SdkRoutingMode, UltraKvClient, UltraKvClientConfig,
-    UnifiedGateway, UnifiedGatewayConfig,
+    EngineTarget, GatewayTlsMode, KvEngine, KvResult, SdkRoutingMode, UltraKvClient,
+    UltraKvClientConfig, UnifiedGateway, UnifiedGatewayConfig,
 };
 
 fn ram_config() -> LocalRamEngineConfig {
@@ -201,9 +201,11 @@ async fn direct_and_unified_sdk_use_all_five_engines_without_shared_state()
         cold_endpoint,
         persistent_endpoint,
         unified_endpoint: String::from("127.0.0.1:0"),
+        gateway_auth_token: None,
         pool_size_per_target: 2,
         pool_acquire_timeout: Duration::from_millis(100),
     };
+    let gateway_token = String::from("01234567890123456789012345678901");
     let gateway = UnifiedGateway::bind(UnifiedGatewayConfig {
         bind_addr: String::from("127.0.0.1:0"),
         pool_size_per_target: 2,
@@ -213,6 +215,12 @@ async fn direct_and_unified_sdk_use_all_five_engines_without_shared_state()
         idle_timeout: Duration::from_secs(5),
         io_timeout: Duration::from_secs(2),
         shutdown_grace: Duration::from_secs(2),
+        public_mode: false,
+        tls_mode: GatewayTlsMode::Off,
+        auth_required: true,
+        auth_token: Some(gateway_token.clone()),
+        rate_limit_requests_per_window: 256,
+        rate_limit_window: Duration::from_secs(1),
         routes: direct_config.clone(),
     })
     .await?;
@@ -268,7 +276,10 @@ async fn direct_and_unified_sdk_use_all_five_engines_without_shared_state()
     let mut unified_config = direct_config;
     unified_config.routing_mode = SdkRoutingMode::Unified;
     unified_config.unified_endpoint = gateway_endpoint;
+    unified_config.gateway_auth_token = Some(gateway_token);
     let unified = UltraKvClient::connect(unified_config).await?;
+    unified.hot.health().await?;
+    unified.hot.ready().await?;
     assert_value(&unified.hot, b"hot").await?;
     assert_value(&unified.shared_nothing, b"shared").await?;
     assert_value(&unified.warm, b"warm").await?;
