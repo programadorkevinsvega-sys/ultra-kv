@@ -24,6 +24,15 @@ pub enum V2Opcode {
     Auth = 0x08,
     Health = 0x09,
     Ready = 0x0a,
+    // Cluster inter-node opcodes (0x20 range, separated from client opcodes).
+    ClusterPing = 0x20,
+    ClusterForwardGet = 0x21,
+    ClusterForwardSet = 0x22,
+    ClusterForwardDel = 0x23,
+    ClusterForwardExists = 0x24,
+    ClusterShardMapSync = 0x25,
+    ClusterJoin = 0x26,
+    ClusterHeartbeat = 0x27,
 }
 
 impl V2Opcode {
@@ -39,8 +48,21 @@ impl V2Opcode {
             0x08 => Some(Self::Auth),
             0x09 => Some(Self::Health),
             0x0a => Some(Self::Ready),
+            0x20 => Some(Self::ClusterPing),
+            0x21 => Some(Self::ClusterForwardGet),
+            0x22 => Some(Self::ClusterForwardSet),
+            0x23 => Some(Self::ClusterForwardDel),
+            0x24 => Some(Self::ClusterForwardExists),
+            0x25 => Some(Self::ClusterShardMapSync),
+            0x26 => Some(Self::ClusterJoin),
+            0x27 => Some(Self::ClusterHeartbeat),
             _ => None,
         }
+    }
+
+    /// Returns true if this opcode belongs to the cluster inter-node range.
+    pub const fn is_cluster(self) -> bool {
+        self as u8 >= 0x20
     }
 }
 
@@ -54,6 +76,9 @@ pub enum V2Status {
     True = 0x04,
     Stats = 0x05,
     DetailedStats = 0x06,
+    // Cluster redirection statuses (0x10 range).
+    Moved = 0x10,
+    Ask = 0x11,
     Error = 0xff,
 }
 
@@ -67,9 +92,16 @@ impl V2Status {
             0x04 => Some(Self::True),
             0x05 => Some(Self::Stats),
             0x06 => Some(Self::DetailedStats),
+            0x10 => Some(Self::Moved),
+            0x11 => Some(Self::Ask),
             0xff => Some(Self::Error),
             _ => None,
         }
+    }
+
+    /// Returns true if this status indicates a cluster redirection.
+    pub const fn is_redirection(self) -> bool {
+        matches!(self, Self::Moved | Self::Ask)
     }
 }
 
@@ -442,6 +474,7 @@ mod tests {
 
     #[test]
     fn every_opcode_and_status_has_a_stable_wire_value() {
+        // Client opcodes: sequential 0x01-0x0a.
         for (value, opcode) in [
             V2Opcode::Get,
             V2Opcode::Set,
@@ -460,9 +493,29 @@ mod tests {
             let value = u8::try_from(value + 1).expect("small opcode");
             assert_eq!(opcode as u8, value);
             assert_eq!(V2Opcode::from_u8(value), Some(opcode));
+            assert!(!opcode.is_cluster());
         }
         assert_eq!(V2Opcode::from_u8(0), None);
 
+        // Cluster opcodes: sequential 0x20-0x27.
+        let cluster_opcodes = [
+            (0x20_u8, V2Opcode::ClusterPing),
+            (0x21, V2Opcode::ClusterForwardGet),
+            (0x22, V2Opcode::ClusterForwardSet),
+            (0x23, V2Opcode::ClusterForwardDel),
+            (0x24, V2Opcode::ClusterForwardExists),
+            (0x25, V2Opcode::ClusterShardMapSync),
+            (0x26, V2Opcode::ClusterJoin),
+            (0x27, V2Opcode::ClusterHeartbeat),
+        ];
+        for (expected_value, opcode) in cluster_opcodes {
+            assert_eq!(opcode as u8, expected_value);
+            assert_eq!(V2Opcode::from_u8(expected_value), Some(opcode));
+            assert!(opcode.is_cluster());
+        }
+        assert_eq!(V2Opcode::from_u8(0x28), None);
+
+        // Client statuses: sequential 0x00-0x06.
         for (value, status) in [
             V2Status::Ok,
             V2Status::NotFound,
@@ -478,8 +531,19 @@ mod tests {
             let value = u8::try_from(value).expect("small status");
             assert_eq!(status as u8, value);
             assert_eq!(V2Status::from_u8(value), Some(status));
+            assert!(!status.is_redirection());
         }
+
+        // Cluster redirection statuses.
+        assert_eq!(V2Status::Moved as u8, 0x10);
+        assert_eq!(V2Status::from_u8(0x10), Some(V2Status::Moved));
+        assert!(V2Status::Moved.is_redirection());
+        assert_eq!(V2Status::Ask as u8, 0x11);
+        assert_eq!(V2Status::from_u8(0x11), Some(V2Status::Ask));
+        assert!(V2Status::Ask.is_redirection());
+
         assert_eq!(V2Status::from_u8(0xff), Some(V2Status::Error));
+        assert!(!V2Status::Error.is_redirection());
         assert_eq!(V2Status::from_u8(0x80), None);
     }
 }

@@ -221,8 +221,10 @@ async fn direct_and_unified_sdk_use_all_five_engines_without_shared_state()
         tls_key_file: None,
         auth_required: true,
         auth_token: Some(gateway_token.clone()),
+        auth_identities: Vec::new(),
         rate_limit_requests_per_window: 256,
         rate_limit_window: Duration::from_secs(1),
+        metrics_enabled: false,
         routes: direct_config.clone(),
     })
     .await?;

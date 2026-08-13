@@ -234,13 +234,12 @@ mod tests {
             V2Opcode::Get => Ok(ScriptRequest::Get(payload)),
             V2Opcode::Stats if payload.is_empty() => Ok(ScriptRequest::Stats),
             V2Opcode::Del => Ok(ScriptRequest::Del(payload)),
-            V2Opcode::Exists
-            | V2Opcode::DetailedStats
-            | V2Opcode::Ping
-            | V2Opcode::Stats
-            | V2Opcode::Auth
-            | V2Opcode::Health
-            | V2Opcode::Ready => Ok(ScriptRequest::Unsupported),
+            _ => Ok(ScriptRequest::Unsupported),
+
+
+
+
+
         }
     }
 

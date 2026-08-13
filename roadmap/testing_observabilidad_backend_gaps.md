@@ -74,11 +74,11 @@ autoriza a declarar cumplimiento ni cierre de fase.
 | 1.7 Mutation | Parcial. Muchas fases verdes. | Reejecutar 4.D hasta cero sobrevivientes y exigir mutation para fases nuevas. | 4.D, cada fase |
 | 1.8 Fuzzing | Parcial alta en entradas KV actuales. | Fuzz para RESP, TLS framing si aplica, ACL, documentos, realtime y analytics. | 5.1, 9-11 |
 | 1.9 Miri | PASS actual. 20 pruebas sobre direct I/O, protocolo, cache e histogramas. | Reabrir al introducir nuevo `unsafe` o contrato de memoria. | Cada fase aplicable |
-| 1.10 Contract testing | Parcial alta. Contrato nativo v2 local y opcodes gateway `AUTH`/`HEALTH`/`READY` cubiertos. | Contratos publicos para SDK Rust/Node, RESP compatibility y contratos entre SDK/gateway/servidor. | 5, 5.1 |
+| 1.10 Contract testing | Parcial alta. Contrato nativo v2 local, opcodes gateway `AUTH`/`HEALTH`/`READY`, ACL/cuotas por identidad y negativos TLS focales cubiertos. | Contratos publicos para SDK Rust/Node, RESP compatibility y contratos entre SDK/gateway/servidor con export E2E. | 5, 5.1 |
 | 1.11 Load/stress/soak | Parcial. Hay scripts y benchmarks. | Stress ceiling formal, soak largo reproducible, >RAM vigente y reportes comparables. | 4.1.E, 6 |
 | 1.12 Chaos | PASS para single-node: EAGAIN, short writes, CQE, ENOSPC, fallos de rotacion/compaction, saturacion, SIGKILL y recovery. | Chaos de red/particiones se vuelve aplicable al existir cluster. | 7 |
 | 1.13 Integridad de datos | Parcial alta local. | Reconciliacion periodica, cluster consistency, documentos, realtime y analytics. | 7, 9-11 |
-| 1.14 Security testing | Parcial. `clippy`/`cargo-deny`, gates de fase, controles focales de auth/rate-limit gateway Native v2 y TLS nativo `rustls` con handshake real cubierto por test. | `cargo-audit` explicito, `cargo-geiger`, pruebas negativas TLS, ACL granular, cuotas por identidad y secrets scanning. | 5.1, 8 |
+| 1.14 Security testing | Parcial alta. `clippy`/`cargo-deny`, gates de fase, controles focales de auth/rate-limit gateway Native v2, TLS nativo `rustls`, pruebas negativas TLS, ACL granular por identidad y cuotas por identidad cubiertas. | `cargo-audit` explicito, `cargo-geiger`, fuzz/soak adversarial del gateway, secrets scanning y validacion E2E de deployment. | 5.1, 8 |
 | 1.15 DR/restore drills | PASS local: checksum exacto, corrupcion fail-closed, RPO 0 y RTO < 30 s. | Repetir en staging y backup externo cuando exista despliegue. | 8 |
 | 1.16 Smoke post-deploy | Parcial local. | Smoke automatico post-deploy con version, entorno y rollback documentado. | 8 |
 | 1.17 E2E | Parcial KV/TCP; smoke OTEL automatizado pero no ejecutado. | Ejecutar el smoke Docker y ampliar a capacidades futuras cuando existan. | Pre-5, 5.1, 8-11 |
@@ -131,12 +131,13 @@ Estos puntos no tienen implementacion real en el repo actual:
   bajo condiciones documentadas, incluyendo dataset mayor que RAM y NVMe real.
 - Observabilidad WARM/Bitcask: exportacion, dashboard, trazas y runbook estan
   implementados, pero falta validarlos end-to-end y medir overhead/drops.
-- E2E: existe cobertura KV/TCP, pero no flujos completos con gateway, SDK,
-  auth/TLS, RESP, cluster ni capas futuras.
+- E2E: existe cobertura KV/TCP y gateway Native v2 focal con auth/TLS/ACL, pero
+  falta flujo completo con export observability, SDKs externos, RESP, cluster y
+  capas futuras.
 - Security: hay higiene Rust, controles focales de auth/rate-limit en gateway
-  Native v2 y TLS nativo `rustls` con carga PEM y handshake real en test;
-  faltan pruebas negativas TLS, ACL granular, cuotas por identidad y pruebas
-  E2E adversariales.
+  Native v2, TLS nativo `rustls` con carga PEM, handshake real, pruebas
+  negativas TLS, ACL granular y cuotas por identidad; faltan pruebas E2E
+  adversariales, fuzz/soak y secrets scanning.
 
 ## Regla De Cobertura Total
 

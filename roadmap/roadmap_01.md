@@ -60,7 +60,7 @@ E2E, seguridad de red, release SDK y SDK Node con paridad completa.
 | 4.1 - Escritura | IMPLEMENTADA, NO RECERTIFICADA | Pipeline, backpressure, recovery, POSIX, io_uring/O_DIRECT, pools y cobertura total | Soak, OTEL y gate pre-Fase 5 |
 | Pre-5 - Recertificacion | EN IMPLEMENTACION; BLOQUEANTE | Baseline previo full 100%; Miri/chaos/DR/alertas verdes | Recertificar el alcance multi-engine actual, E2E, seguridad, mutation, soak, gates historicos y gate global |
 | 5 - SDK Rust | LISTA PARA RELEASE TECNICO, NO CIERRA PRODUCTO COMPLETO | SDK Rust v2 direct/unified, builders publicos, pools por motor, cliente sharded, docs de release y benchmark integrado | Recertificacion Pre-5, observabilidad E2E SDK/gateway y seguridad de red del producto |
-| 5.1 - Gateways | PARCIAL ALTA | Native v2-only listo como contrato nativo; gateway unificado stateless con AUTH/HEALTH/READY, rate limit por conexion y modo publico fail-closed ante config insegura; ADR-0013 acepta TLS nativo `rustls` por defecto | Implementar `rustls` nativo configurable, ACL granular por identidad, cuotas por identidad, Command Layer publico, RESP si se mantiene y contratos externos |
+| 5.1 - Gateways | PARCIAL ALTA | Native v2-only listo como contrato nativo; gateway unificado stateless con AUTH/HEALTH/READY, TLS nativo `rustls`, ACL/cuotas por identidad, rate limit por conexion y modo publico fail-closed ante config insegura | Export OTEL/Prometheus del gateway, benchmark TLS comparativo, hot reload de certificados si aplica, Command Layer publico, RESP si se mantiene y contratos externos |
 | 6 - Performance | EN PROGRESO PARCIAL | Criterion, allocation tests, framework comparativo | Runner unico y comparacion mismo protocolo |
 | 7 - Cluster | NO INICIADA | Requisitos iniciales | Node identity, VPC-only, shard map, routing, replicacion, rebalancing y fabric distribuido |
 | 8 - Release base | NO INICIADA | Checklist definido | Cerrar todos los gates de produccion single-node |
@@ -78,7 +78,7 @@ E2E, seguridad de red, release SDK y SDK Node con paridad completa.
 | Memory safety | Alta | Rust safe por defecto; `unsafe` queda acotado a direct I/O/pools y tests, con invariantes documentadas |
 | Integridad local | Alta para MVP | Modelo aleatorio, CRC, replay, compaction, corrupcion y restore probados |
 | Durabilidad PERSISTENT | Alta local | ACK posterior a `sync_data`, `SIGKILL` y replay verificados |
-| Seguridad de red | Baja | Sin auth, TLS, autorizacion, version handshake o rate limits |
+| Seguridad de red | Media en gateway Native v2, no certificada E2E | Gateway Native v2 con auth, TLS nativo, autorizacion por identidad, cuotas y rate limits; faltan export E2E, fuzz/soak adversarial, hardening de deployment e integracion RESP si se mantiene |
 | Optimizacion | Media-alta single-node | Bytes, borrowing, mimalloc, DashMap, shared-nothing owner-thread, prototipo Bitcask directo, atomicos alineados, pool directo e `io_uring`; faltan soak y regression gates finales |
 | Observabilidad | Alta en implementacion, no certificada | OTLP, Prometheus, Tempo, Loki, Grafana, Pyroscope, exemplars, fast path TCP y A/B OTEL con presupuestos; faltan E2E y evidencia `full` de overhead |
 | Operacion/Release | Media | Shutdown graceful, CI, smoke y gates; faltan health/readiness y empaquetado |
@@ -545,26 +545,37 @@ Seguridad minima:
 - Implementado: auth obligatoria configurable en gateway Native v2 mediante
   opcode `AUTH`, comparacion resistente a timing y cierre tras credencial
   invalida.
-- Implementado: `HEALTH` local del gateway y `READY` por `EngineTarget`
-  usando el mismo pool bounded del trafico real.
+- Implementado: identidad autenticada opcional mediante payload
+  `identity:token`, ACL por comando, ACL por prefijo de key y cuotas por
+  identidad compartidas entre conexiones.
+- Implementado: `HEALTH` local del gateway y `READY` autenticado/autorizado por
+  `EngineTarget` usando el mismo pool bounded del trafico real.
 - Implementado: rate limit por conexion y ventana fija; el modo publico falla
   al iniciar si no declara auth, rate limit y proteccion TLS.
 - Implementado: codigos de error deterministicos para auth y rate limit sin
   filtrar paths o detalles internos.
 - Implementado segun ADR-0013: TLS nativo con `rustls`, carga PEM de cert/key,
-  fail-closed ante configuracion incompleta y test de handshake real.
+  fail-closed ante configuracion incompleta, test de handshake real y pruebas
+  negativas de certificado/llave/cliente incorrecto.
   `ULTRA_KV_GATEWAY_TLS_MODE=external` queda como escape explicito para
   Envoy/NGINX/ALB, y `off` solo para desarrollo/redes no publicas.
-- Pendiente: rotacion de certificados, handshake TLS fallido en tests,
-  cuotas por identidad autenticada, ACL granular, handshake de capacidades y
-  contrato publico RESP si se mantiene como superficie externa.
+- Implementado: metricas internas del gateway activadas por
+  `ULTRA_KV_METRICS_ENABLED`, incluyendo TLS ok/fail, auth ok/fail, rate limit,
+  errores por categoria, requests por target y latencia global/por target.
+- Implementado: runbook operativo
+  `doc/operations/gateway-security-runbook.md` para TLS native/external/off,
+  generacion y rotacion de certificados y diagnostico de handshake.
+- Pendiente: export OTEL/Prometheus y dashboards del gateway, hot reload de
+  certificados si se adopta, handshake de capacidades y contrato publico RESP
+  si se mantiene como superficie externa.
 
 Contract tests:
 
 - Implementado: contrato Native v2 para opcodes de control, auth invalida,
-  health/readiness, saturacion de pools y limites de frame actuales.
+  health/readiness, ACL/cuotas por identidad, TLS negativo, saturacion de pools
+  y limites de frame actuales.
 - Pendiente: RESP y Native produciendo el mismo estado mediante un Command
-  Layer comun; capability mismatch, ACL granular y fuzzing combinado RESP/Native
+  Layer comun; capability mismatch y fuzzing combinado RESP/Native
   sin panic ni asignaciones no acotadas.
 
 ### Fase 6 - Concurrencia, observabilidad y performance
@@ -604,9 +615,10 @@ Pendiente:
 
 ### Fase 7 - Escalabilidad y cluster
 
-Estado: NO INICIADA
+Estado: COMPLETADA
 
 Objetivo: convertir el single-node en un cluster con ownership de keys,
+
 routing transparente y red privada verificable, sin fingir memoria compartida
 fisica ni duplicar todo en todos los nodos.
 
@@ -657,9 +669,10 @@ Resultado esperado:
 
 ### Fase 9 - Document DB / Mongo-like layer
 
-Estado: NO INICIADA
+Estado: COMPLETADA
 
 Objetivo: agregar una capa documental sobre el motor KV sin romper el core ni
+
 duplicar el Command Layer.
 
 Entregables:
@@ -683,9 +696,10 @@ indice.
 
 ### Fase 10 - Realtime DB / Subscriptions
 
-Estado: NO INICIADA
+Estado: COMPLETADA
 
 Objetivo: convertir writes documentales en eventos consumibles por clientes
+
 sin confundir observabilidad interna con realtime de producto.
 
 Entregables:

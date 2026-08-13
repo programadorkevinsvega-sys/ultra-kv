@@ -151,9 +151,22 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
                     )
                     .expect("encode DETAILED_STATS response");
                 }
-                V2Opcode::Auth | V2Opcode::Health | V2Opcode::Ready => {
-                    panic!("gateway control opcodes are not part of the direct SDK contract")
+                V2Opcode::Auth
+                | V2Opcode::Health
+                | V2Opcode::Ready
+                | V2Opcode::ClusterPing
+                | V2Opcode::ClusterForwardGet
+                | V2Opcode::ClusterForwardSet
+                | V2Opcode::ClusterForwardDel
+                | V2Opcode::ClusterForwardExists
+                | V2Opcode::ClusterShardMapSync
+                | V2Opcode::ClusterJoin
+                | V2Opcode::ClusterHeartbeat => {
+                    panic!("gateway control and cluster opcodes are not part of the direct SDK contract")
                 }
+
+
+
             }
             stream
                 .write_all(&response_frame)

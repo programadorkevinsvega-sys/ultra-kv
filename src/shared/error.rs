@@ -143,6 +143,25 @@ pub enum KvError {
     CacheCapacityExhausted { max_entries: usize },
     #[error("cache memory budget {max_bytes} bytes is exhausted by non-evictable records")]
     CacheMemoryCapacityExhausted { max_bytes: u64 },
+    #[error("cluster slot {slot} is owned by node {owner_addr}, not this node (MOVED)")]
+    ClusterSlotNotOwned { slot: u16, owner_addr: String },
+    #[error("cluster node {node_id} is unreachable")]
+    ClusterNodeUnreachable { node_id: String },
+    #[error(
+        "cluster shard map is stale: local version {local_version}, remote version {remote_version}"
+    )]
+    ClusterShardMapStale {
+        local_version: u64,
+        remote_version: u64,
+    },
+    #[error("cluster is not ready to serve requests")]
+    ClusterNotReady,
+    #[error("cluster slot {slot} is being migrated")]
+    ClusterMigrationInProgress { slot: u16 },
+    #[error("cluster RPC to node {node_id} timed out after {timeout_ms} ms")]
+    ClusterRpcTimeout { node_id: String, timeout_ms: u64 },
+    #[error("cluster RPC to node {node_id} failed: {message}")]
+    ClusterRpcError { node_id: String, message: String },
     #[error("server closed")]
     Closed,
 }

@@ -63,14 +63,18 @@ Implementado:
 - errores fail-closed para archivos ausentes, malformados o permisos
   incorrectos;
 - test de handshake exitoso real con cliente y servidor `rustls`;
+- tests negativos para certificado malformado, llave malformada, par
+  cert/key incompatible, cliente plaintext contra gateway TLS y cliente TLS
+  contra gateway sin TLS;
 - pruebas de `public_mode` con `native`, `external` y `off`;
+- runbook operativo para generacion, configuracion, rotacion por rolling
+  restart y diagnostico de handshake.
 
 Pendiente antes del cierre:
 
-- tests de handshake fallido y certificados incompatibles;
-- documentacion operacional para rotacion de certificados;
 - benchmarks comparando Native v2 claro, Native v2 sobre `rustls` y TLS
   terminado externamente.
+- hot reload de certificados si se adopta como requisito operativo.
 
 TLS externo sigue siendo una topologia soportada, pero no el default de
 produccion del binario.

@@ -473,19 +473,27 @@ una segunda semántica de almacenamiento.
   cancel-safe y reconexión únicamente al backend original.
 - `AUTH` configurable por conexion, errores deterministas y comparacion de
   token resistente a timing.
-- `HEALTH` local, `READY` por destino y rate limit por conexion con ventana
-  configurable.
+- Identidad autenticada mediante payload `identity:token`, ACL por comando,
+  ACL por prefijo de key y cuotas por identidad compartidas entre conexiones.
+- `HEALTH` local, `READY` autenticado/autorizado por destino y rate limit por
+  conexion con ventana configurable.
+- TLS nativo con `rustls` por defecto segun ADR-0013, carga PEM validada,
+  handshake real positivo y pruebas negativas para certificados, llaves y
+  clientes con modo de transporte incorrecto.
+- Metricas internas del gateway para conexiones, TLS, auth, autorizacion, rate
+  limit, errores por categoria, requests por target y latencia global/por
+  target.
+- Runbook operativo en `doc/operations/gateway-security-runbook.md`.
 - Gate focal de saturación y E2E directo/unificado con los cinco motores; el
   proceso real `all` también está cubierto.
 
 **Pendiente funcional antes del cierre**
 
-- Métricas RED/USE propias del gateway y pruebas de aislamiento ante caída.
-- TLS nativo con `rustls` ya esta implementado por defecto segun ADR-0013,
-  con carga PEM de cert/key y test de handshake real. Faltan rotacion,
-  pruebas negativas de certificados/handshake y runbook operativo.
-- ACL/cuotas por identidad, métricas RED/USE propias del gateway y RESP/Command
-  Layer publico si se mantiene como contrato externo.
+- Export OTEL/Prometheus, dashboards y alertas especificas del gateway.
+- Benchmarks comparando Native v2 claro, Native v2 sobre `rustls` y TLS externo.
+- Hot reload de certificados si se adopta como requisito operativo.
+- RESP/Command Layer publico si se mantiene como contrato externo.
+- Pruebas de aislamiento ante caida y recertificacion profunda del alcance.
 
 **Evidencia focal MI.3-MI.7**
 

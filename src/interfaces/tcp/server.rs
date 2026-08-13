@@ -1462,6 +1462,14 @@ fn engine_operation_index(opcode: V2Opcode) -> usize {
         V2Opcode::Auth => 8,
         V2Opcode::Health => 9,
         V2Opcode::Ready => 10,
+        V2Opcode::ClusterPing
+        | V2Opcode::ClusterForwardGet
+        | V2Opcode::ClusterForwardSet
+        | V2Opcode::ClusterForwardDel
+        | V2Opcode::ClusterForwardExists
+        | V2Opcode::ClusterShardMapSync
+        | V2Opcode::ClusterJoin
+        | V2Opcode::ClusterHeartbeat => 0,
     }
 }
 
@@ -1598,11 +1606,21 @@ where
             }
             append_v2_detailed_stats_response(output, &detailed_stats(engine.stats()))
         }
-        V2Opcode::Auth | V2Opcode::Health | V2Opcode::Ready => append_v2_error_response(
+        V2Opcode::Auth
+        | V2Opcode::Health
+        | V2Opcode::Ready
+        | V2Opcode::ClusterPing
+        | V2Opcode::ClusterForwardGet
+        | V2Opcode::ClusterForwardSet
+        | V2Opcode::ClusterForwardDel
+        | V2Opcode::ClusterForwardExists
+        | V2Opcode::ClusterShardMapSync
+        | V2Opcode::ClusterJoin
+        | V2Opcode::ClusterHeartbeat => append_v2_error_response(
             output,
             &KvError::RemoteEngine {
                 code: EngineErrorCode::UNSUPPORTED_OPERATION.as_u16(),
-                message: "gateway control operation is not supported on direct endpoints"
+                message: "gateway or cluster operation is not supported on direct endpoints"
                     .to_string(),
             },
         ),

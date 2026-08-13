@@ -21,6 +21,7 @@ impl EngineErrorCode {
     pub const PROTOCOL: Self = Self(7);
     pub const AUTHENTICATION: Self = Self(8);
     pub const RATE_LIMITED: Self = Self(9);
+    pub const AUTHORIZATION: Self = Self(10);
 
     pub const fn from_u16(value: u16) -> Option<Self> {
         match value {
@@ -33,6 +34,7 @@ impl EngineErrorCode {
             7 => Some(Self::PROTOCOL),
             8 => Some(Self::AUTHENTICATION),
             9 => Some(Self::RATE_LIMITED),
+            10 => Some(Self::AUTHORIZATION),
             _ => None,
         }
     }
@@ -193,6 +195,7 @@ mod tests {
             EngineErrorCode::PROTOCOL,
             EngineErrorCode::AUTHENTICATION,
             EngineErrorCode::RATE_LIMITED,
+            EngineErrorCode::AUTHORIZATION,
         ];
         for (offset, code) in known.into_iter().enumerate() {
             let expected = u16::try_from(offset + 1).expect("small stable error ID");
@@ -200,7 +203,7 @@ mod tests {
             assert_eq!(EngineErrorCode::from_u16(expected), Some(code));
         }
         assert_eq!(EngineErrorCode::from_u16(0), None);
-        assert_eq!(EngineErrorCode::from_u16(10), None);
+        assert_eq!(EngineErrorCode::from_u16(11), None);
         assert_eq!(EngineErrorCode::from_u16(u16::MAX), None);
     }
 
