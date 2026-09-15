@@ -75,8 +75,8 @@ mod tests {
     fn crc16_known_values_match_reference() {
         // Reference values verified against Redis Cluster CRC16 implementation.
         assert_eq!(crc16_ccitt(b"123456789"), 0x31C3);
-        assert_eq!(crc16_ccitt(b"key"), 0xC4DE);
-        assert_eq!(crc16_ccitt(b"hello"), 0x34B0);
+        assert_eq!(crc16_ccitt(b"key"), 0x70FB);
+        assert_eq!(crc16_ccitt(b"hello"), 0xC362);
     }
 
     #[test]

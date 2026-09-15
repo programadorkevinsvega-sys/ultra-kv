@@ -5422,6 +5422,7 @@ core id : 0
         run(&[
             "--engines".into(),
             "ultrakv_ram".into(),
+            "--ultrakv-ram-local".into(),
             "--scenarios".into(),
             "mixed".into(),
             "--dataset".into(),
@@ -5525,6 +5526,7 @@ core id : 0
                 &[
                     "--engines".into(),
                     "ultrakv_ram".into(),
+                    "--ultrakv-ram-local".into(),
                     "--scenarios".into(),
                     "get".into(),
                     "--dataset".into(),

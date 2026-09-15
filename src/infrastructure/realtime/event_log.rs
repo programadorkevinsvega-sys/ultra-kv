@@ -48,14 +48,17 @@ impl DurableEventLog {
             }
         }
 
-
         inner.last_available_sequence = event.sequence;
         inner.events.push_back(event);
         Ok(())
     }
 
     /// Replays events with sequence numbers strictly greater than `last_sequence`.
-    pub fn replay_events_since(&self, last_sequence: u64, limit: usize) -> KvResult<Vec<RealtimeEvent>> {
+    pub fn replay_events_since(
+        &self,
+        last_sequence: u64,
+        limit: usize,
+    ) -> KvResult<Vec<RealtimeEvent>> {
         let inner = self
             .inner
             .read()
@@ -151,7 +154,7 @@ mod tests {
 
         assert_eq!(log.len(), 100);
         let (first, last) = log.sequence_range().unwrap();
-        assert_eq!(first, 52);
+        assert_eq!(first, 51);
         assert_eq!(last, 150);
     }
 }

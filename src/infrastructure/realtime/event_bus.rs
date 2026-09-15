@@ -7,7 +7,6 @@ use crate::domain::entities::realtime::RealtimeEvent;
 use crate::infrastructure::realtime::event_log::DurableEventLog;
 use crate::shared::error::KvResult;
 
-
 /// In-memory Event Bus distributing confirmed write events to real-time subscribers.
 pub struct RealtimeEventBus {
     sequence_counter: AtomicU64,
@@ -31,7 +30,7 @@ impl RealtimeEventBus {
     }
 
     /// Publishes a confirmed write event to the durable log and active subscriber channels.
-    pub fn publish(&self, mut event: RealtimeEvent) -> KvResult<()> {
+    pub fn publish(&self, mut event: RealtimeEvent) -> KvResult<RealtimeEvent> {
         if event.sequence == 0 {
             event.sequence = self.next_sequence();
         }
@@ -42,9 +41,9 @@ impl RealtimeEventBus {
         self.event_log.append(event.clone())?;
 
         // 2. Broadcast to active realtime subscribers (ignore error if no receivers exist)
-        let _active_receivers = self.sender.send(event).unwrap_or(0);
+        self.sender.send(event.clone()).unwrap_or(0);
 
-        Ok(())
+        Ok(event)
     }
 
     /// Subscribes to the broadcast event stream.
@@ -91,7 +90,8 @@ mod tests {
             storage_class: StorageClass::Hot,
         };
 
-        bus.publish(event).unwrap();
+        let published = bus.publish(event).unwrap();
+        assert_eq!(published.sequence, 1);
 
         let received = rx.recv().await.unwrap();
         assert_eq!(received.sequence, 1);

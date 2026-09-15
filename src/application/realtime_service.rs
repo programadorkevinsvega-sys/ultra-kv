@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
-use crate::domain::entities::realtime::{
-    RealtimeEvent, SessionPresence, SubscriptionTarget,
-};
+use crate::domain::entities::realtime::{RealtimeEvent, SessionPresence, SubscriptionTarget};
 use crate::infrastructure::realtime::event_bus::RealtimeEventBus;
 use crate::infrastructure::realtime::event_log::DurableEventLog;
 use crate::infrastructure::realtime::session_manager::SessionManager;
@@ -24,7 +22,10 @@ impl RealtimeService {
         let event_log = Arc::new(DurableEventLog::new(log_capacity));
         let event_bus = Arc::new(RealtimeEventBus::new(broadcast_capacity, event_log));
         let subscription_engine = Arc::new(SubscriptionEngine::new());
-        let session_manager = Arc::new(SessionManager::new(subscription_engine.clone(), session_timeout_ms));
+        let session_manager = Arc::new(SessionManager::new(
+            subscription_engine.clone(),
+            session_timeout_ms,
+        ));
 
         Self {
             event_bus,
@@ -35,7 +36,7 @@ impl RealtimeService {
 
     /// Publishes a confirmed write event, routing it to subscribers and evicting slow clients.
     pub fn publish_write_event(&self, event: RealtimeEvent) -> KvResult<()> {
-        self.event_bus.publish(event.clone())?;
+        let event = self.event_bus.publish(event)?;
 
         // Process live query and subscription targets, getting slow client session IDs
         let slow_sessions = self.subscription_engine.process_event(&event);
@@ -76,7 +77,11 @@ impl RealtimeService {
     }
 
     /// Replays missed events for a reconnecting client session.
-    pub fn reconnect_session(&self, last_sequence: u64, limit: usize) -> KvResult<Vec<RealtimeEvent>> {
+    pub fn reconnect_session(
+        &self,
+        last_sequence: u64,
+        limit: usize,
+    ) -> KvResult<Vec<RealtimeEvent>> {
         self.event_bus
             .event_log()
             .replay_events_since(last_sequence, limit)
@@ -122,9 +127,7 @@ mod tests {
             collection: "accounts".into(),
         };
 
-        service
-            .subscribe("sess-abc".into(), target, tx)
-            .unwrap();
+        service.subscribe("sess-abc".into(), target, tx).unwrap();
 
         let event1 = RealtimeEvent {
             sequence: 0,

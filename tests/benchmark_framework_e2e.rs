@@ -15,6 +15,7 @@ async fn benchmark_cli_runs_isolated_ultrakv_cases_and_writes_every_artifact()
     run_cli(&[
         "--engines".into(),
         "ultrakv_ram".into(),
+        "--ultrakv-ram-local".into(),
         "--scenarios".into(),
         "ttl,delete".into(),
         "--dataset".into(),
@@ -160,6 +161,7 @@ async fn benchmark_main_binary_exercises_both_native_v2_hot_engines()
         .args([
             "--engines",
             "ultrakv_ram,ultrakv_ram_shared_nothing",
+            "--ultrakv-ram-local",
             "--scenarios",
             "get",
             "--dataset",

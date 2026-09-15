@@ -68,6 +68,9 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
     let mut ultrakv_ram_endpoint = None::<String>;
     let mut ultrakv_ram_metrics_endpoint =
         non_empty_env("ULTRA_KV_BENCH_ULTRAKV_RAM_METRICS_ENDPOINT");
+    let mut ultrakv_ram_endpoint_from_cli = false;
+    let mut ultrakv_ram_metrics_endpoint_from_cli = false;
+    let mut force_local_ultrakv_ram = false;
     let redis_endpoint_env = non_empty_env("ULTRA_KV_BENCH_REDIS_ENDPOINT");
     let mut redis_endpoint = None::<String>;
     let mut redis_pid = None::<u32>;
@@ -223,6 +226,7 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
                     .get(idx + 1)
                     .context("--ultrakv-ram-endpoint requires a value")?;
                 ultrakv_ram_endpoint = Some(next.clone());
+                ultrakv_ram_endpoint_from_cli = true;
                 idx += 2;
             }
             "--ultrakv-ram-metrics-endpoint" => {
@@ -230,7 +234,12 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
                     .get(idx + 1)
                     .context("--ultrakv-ram-metrics-endpoint requires a value")?;
                 ultrakv_ram_metrics_endpoint = Some(next.clone());
+                ultrakv_ram_metrics_endpoint_from_cli = true;
                 idx += 2;
+            }
+            "--ultrakv-ram-local" => {
+                force_local_ultrakv_ram = true;
+                idx += 1;
             }
             "--redis-endpoint" => {
                 let next = args
@@ -402,7 +411,19 @@ fn parse_loaded_config(args: &[String], mut data_root: Option<String>) -> Result
     if data_root.trim().is_empty() {
         bail!("benchmark data root must not be empty");
     }
-    if ultrakv_ram_endpoint.is_none() && ultrakv_ram_metrics_endpoint.is_some() {
+    if force_local_ultrakv_ram {
+        if ultrakv_ram_endpoint.is_some() {
+            bail!("--ultrakv-ram-local conflicts with --ultrakv-ram-endpoint");
+        }
+        ultrakv_ram_metrics_endpoint = None;
+    } else if ultrakv_ram_endpoint_from_cli || ultrakv_ram_metrics_endpoint_from_cli {
+        if !ultrakv_ram_endpoint_from_cli {
+            ultrakv_ram_endpoint = None;
+        }
+        if !ultrakv_ram_metrics_endpoint_from_cli {
+            ultrakv_ram_metrics_endpoint = None;
+        }
+    } else if ultrakv_ram_endpoint.is_none() && ultrakv_ram_metrics_endpoint.is_some() {
         ultrakv_ram_endpoint = ultrakv_ram_endpoint_env;
     }
     if redis_endpoint.is_none() && (redis_pid.is_some() || redis_agent_endpoint.is_some()) {
@@ -743,6 +764,7 @@ pub fn print_help() {
 --data-root <dir>             working data root (env: ULTRA_KV_BENCH_TMPDIR)\n\
 --ultrakv-ram-endpoint <host:port> use an already running remote HOT server\n\
 --ultrakv-ram-metrics-endpoint <host:port> embedded metrics endpoint for remote HOT\n\
+--ultrakv-ram-local           start an isolated local HOT server and ignore remote HOT metrics settings\n\
 --redis-endpoint <host:port>  override ULTRA_KV_BENCH_REDIS_ENDPOINT\n\
 --redis-pid <u32>             host PID monitored for external redis\n\
 --redis-metrics-agent-endpoint <host:port> remote metrics agent instead of local PID\n\
@@ -997,6 +1019,21 @@ mod tests {
         .expect("async concurrency may exceed logical CPU count");
 
         assert_eq!(config.concurrency_levels, vec![1, 8, 32, 64]);
+    }
+
+    #[test]
+    fn local_hot_flag_disables_remote_hot_settings() {
+        let config = parse_config(&args(&[
+            "--engines",
+            "ultrakv_ram",
+            "--threads",
+            "1",
+            "--ultrakv-ram-local",
+        ]))
+        .expect("local HOT override must parse");
+
+        assert!(config.ultrakv_ram_endpoint.is_none());
+        assert!(config.metrics_agents.ultrakv_ram_endpoint.is_none());
     }
 
     #[test]
