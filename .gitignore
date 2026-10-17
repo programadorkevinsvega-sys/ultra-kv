@@ -16,16 +16,7 @@
 /sdks/python/target/
 /sdks/python/.venv/
 
-# Local environment and credentials. Keep sanitized examples versioned.
-/.env
-/.env.*
-!/.env.example
-**/.env
-**/.env.*
-!**/.env.example
-**/*.env
-**/*.env.*
-!**/*.env.example
+# Environment files are versioned in this private repository.
 *.pem
 *.key
 *.p12
@@ -95,5 +86,4 @@ Desktop.ini
 /.aws-sam/
 /cdk.out/
 /.serverless/
-no-borar-env-protocolo-v1
 sdks/sdk.md
