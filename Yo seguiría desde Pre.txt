@@ -1,0 +1,50 @@
+Yo seguiría desde Pre-Fase 5: recertificación, antes de avanzar con nuevas fases. El núcleo single-node y los cinco motores ya están implementados en buena medida; el bloqueo es comprobar que el código actual cumple sus contratos y resolver los gates fallidos. Avanzar sobre esa base sin recertificar haría más difícil distinguir fallos heredados de regresiones nuevas.
+
+Orden recomendado:
+
+1. Establece una línea base del árbol actual. Conserva el estado de trabajo existente y genera un nuevo informe completo de cobertura, trazabilidad y gates. Los informes históricos de julio/agosto no certifican los cambios actuales. No marques fases como cerradas hasta tener evidencia vigente.
+
+3. Resuelve seguridad y recertificación global. El gate histórico de seguridad falló por bincode 1.3.3; confirma el estado actual de la dependencia, decide su reemplazo o tratamiento y vuelve a generar el reporte global Pre-5.
+4. Valida la integración ya construida. Prioriza los cinco motores, el gateway, los SDK y sus contratos de routing, errores, recuperación y seguridad. Corrige también los huecos concretos del SDK Node documentados en la auditoría.
+5. Luego continúa Fase 6. Recupera o genera los artefactos fuente que faltan para Valkey y Dragonfly, y vuelve a investigar la inestabilidad del escenario TTL. Usa esos resultados para comparar rendimiento, sin presentarlos como cierre funcional.
+6. Mantén Fases 7, 9 y 10 como prototipos hasta integrarlas con runtime, persistencia y transporte, y probar sus garantías. Después define el alcance de Fase 8 release y especifica Fases 11 y 12 antes de implementarlas.
+
+Como primer punto de trabajo concreto, empezaría por entender y corregir los mutantes sobrevivientes del gate de Fase 4, preservando los cambios locales actuales. Después ejecutaría el gate focal y registraría evidencia nueva; al final, regeneraría la recertificación global. La auditoría está en auditoria_codigo_estado_fases_2026-10-17.md (roadmap/auditoria_codigo_estado_fases_2026-10-17.md).
+
+
+
+
+Formato, comprobación, Compilación y chequeos:
+
+cargo fmt --all
+cargo fmt --all -- --check
+cargo build --workspace
+cargo check --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+
+Pruebas generales:
+
+cargo test --workspace
+cargo test --workspace --all-targets
+
+Gates del roadmap: los comandos completos disponibles están en las instrucciones del repo. Los principales son:
+
+./scripts/verify_fase0_testing.sh full
+./scripts/verify_fase2_testing.sh full
+./scripts/verify_fase3_testing.sh full
+./scripts/verify_fase4_testing.sh full
+./scripts/verify_fase4_1_testing.sh full
+./scripts/verify_fase4_1e_testing.sh full
+./scripts/verify_pre5_recertification.sh full
+
+Para las fases independientes:
+
+./scripts/verify_shared_nothing_engine.sh
+./scripts/verify_mi3_mi7_independent_engines.sh
+
+cargo test --workspace --all-targets
+
+rm -rf /tmp/cargo-mutants-ultra-kv-KaEGyb.tmp \
+       /tmp/cargo-mutants-ultra-kv-l406ci.tmp \
+       /tmp/cargo-mutants-ultra-kv-yuA8bA.tmp
+
