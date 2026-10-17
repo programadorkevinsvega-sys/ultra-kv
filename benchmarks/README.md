@@ -148,7 +148,8 @@ Notes:
   CLI flags describe the workload and external-engine endpoints.
 - Detailed engine stats are sampled before and after the measurement window,
   never per operation, so diagnostics do not alter measured request latency.
-- Schema 10 hardware counters use `perf stat --delay=-1` and an acknowledged
+- Schema 13 reports topology, pipeline depth, RSS/bytes-per-key and optional
+  hardware counters. `perf` uses an acknowledged
   control channel, excluding prefill, warm-up, and post-run verification.
 - Incremental RSS per key includes hash-table capacity, allocator fragmentation,
   retained pages, and runtime memory; it is not `size_of` a stored record. Compare

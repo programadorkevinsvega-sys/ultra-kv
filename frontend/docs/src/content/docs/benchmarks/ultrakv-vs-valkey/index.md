@@ -3,6 +3,8 @@ title: UltraKV vs Valkey
 description: Campaña comparativa UltraKV (HOT, protocolo nativo v2) frente a Valkey 9.1.1, con sub-reportes por operación GET y PUT.
 ---
 
+> **Disponibilidad de evidencia (auditoría 2026-10-17):** los directorios `reports/isolated_*` citados abajo no están presentes en este checkout. Las cifras quedan como resultados publicados, pero no fue posible contrastarlas aquí con sus reportes JSON/CSV originales.
+
 Campaña comparativa entre **UltraKV (HOT DashMap, protocolo nativo v2)** y
 **Valkey 9.1.1 (RESP)**, ejecutada en el mismo host, con una sesión aislada por
 motor y verificación de correctitud fuera de la ventana medida.

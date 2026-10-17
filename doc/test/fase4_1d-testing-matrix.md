@@ -1,5 +1,10 @@
 # Fase 4.1.D Testing Matrix
 
+**Estado de código auditado 2026-10-17:** rutas POSIX/direct I/O están
+implementadas y el gate focal latest `ok` es de 2026-07-28. No es recertificación
+del árbol actual ni cierre global. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 Estado vigente: implementacion, integracion real, Miri y fuzz estan verdes. El
 artefacto profundo actual no registra mutation, por lo que el cierre exige
 repetir `verify_fase4_1d_testing.sh full` con cero sobrevivientes.

@@ -1,5 +1,9 @@
 # Matriz de testing de Fase 3
 
+**Estado de código auditado 2026-10-17:** camino híbrido implementado; latest
+`ok` de 2026-07-27 contiene un test ignorado y no certifica el alcance actual.
+Ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Alcance
 
 Esta matriz aplica `testing-observabilidad-backend-guia.md` al motor hibrido

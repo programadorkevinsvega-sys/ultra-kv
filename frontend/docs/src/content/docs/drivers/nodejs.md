@@ -4,10 +4,12 @@ description: "Casos de uso del SDK de Node.js para UltraKV: conexión, CRUD con 
 ---
 
 Casos de uso del SDK de Node.js / TypeScript para UltraKV (`@ultrakv/client`).
-Es un binding nativo napi-rs del SDK Rust: el protocolo nativo v2 corre en
-Rust y Node.js reutiliza los bounded pools (`EngineClientPool`). Compatible con
-la API de Redis; los valores se transfieren como `Buffer` sin copia entre Rust
-y Node.
+Es un binding napi-rs que usa el protocolo nativo v2. El wrapper ofrece
+operaciones KV de estilo Redis, pero no habla RESP ni es intercambiable con
+Redis. Aunque el tipo acepta `Buffer`, el código actual serializa valores no
+string con `JSON.stringify`, por lo que no conserva bytes crudos en SET. Ver
+`sdks/node/README.md` y la
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 ## Requisitos e instalación
 

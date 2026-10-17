@@ -1,14 +1,16 @@
 # UltraKV Go Client
 
-Cliente oficial de Go para UltraKV (engine `hot`), estilo Redis y
-compatible con `go-redis` en la superficie básica: `Ping`, `Set`, `Get`,
+Cliente de Go experimental para UltraKV (engine `hot`), con API de estilo
+Redis. No habla RESP y no es intercambiable con `go-redis`. Expone `Ping`, `Set`, `Get`,
 `Del`, `Exists`, `Stats`, `DetailedStats`, `Close`.
 
-La superficie es **idéntica a la del SDK Rust** (`UltraKvClient`): solo
-existen los métodos que existen en Rust.
+El alcance implementado es HOT; no ofrece el API de cinco motores del Rust SDK.
+Cliente/pool implementados, pero no release certificado. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 Es un cliente **TCP puro en Go** que habla el protocolo nativo v2 binario
-de UltraKV, con las mismas garantías del SDK Rust:
+de UltraKV para el destino HOT. Comparte framing y operaciones básicas, no la
+superficie de cinco destinos ni todos los gates del SDK Rust:
 
 - Pool de conexiones acotado (`PoolSize`).
 - `AcquireTimeout`: espera acotada por conexión; saturación devuelve

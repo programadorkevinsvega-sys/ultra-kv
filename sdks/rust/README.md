@@ -1,6 +1,8 @@
 # UltraKV Rust SDK
 
-Estado: release-ready dentro del crate `ultra-kv`.
+Estado de código: API del SDK implementada dentro del crate `ultra-kv`.
+Release, compatibilidad y certificación del árbol actual pendientes; ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 El SDK Rust habla Native v2-only y expone clientes para los cinco motores
 oficiales de UltraKV.

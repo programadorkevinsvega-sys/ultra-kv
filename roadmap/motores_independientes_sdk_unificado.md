@@ -4,7 +4,9 @@
 
 **EN PROGRESO. MI.0 CERRADA; MI.1-MI.7 FUNCIONALMENTE IMPLEMENTADAS,
 NO RECERTIFICADAS GLOBALMENTE. Native TCP v2-only es el contrato nativo
-vigente.**
+vigente. Auditoría estática 2026-10-17: los gates MI disponibles son focales y
+de julio/agosto, `mi1-mi2-deep` está `failed`, y la cobertura full es anterior
+a fuentes posteriores. Ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.**
 
 Este documento define la migración desde el runtime híbrido actual hacia
 cinco motores autónomos. No reemplaza los cierres históricos ni permite
@@ -421,7 +423,8 @@ una segunda semántica de almacenamiento.
 
 ### Fase MI.6 - SDK único
 
-**Estado: LISTA PARA RELEASE TECNICO; CIERRE PROFUNDO DE PRODUCTO PENDIENTE.**
+**Estado de código al 2026-10-17: implementada en el crate; release técnico
+no certificado; cierre profundo de producto pendiente.**
 
 **Alcance**
 
@@ -443,12 +446,17 @@ una segunda semántica de almacenamiento.
   destino y rechazo de endpoints Shared-Nothing duplicados.
 - API idéntica en routing directo y unificado, sin fallback entre destinos.
 - Documentacion de release versionada en `sdks/rust/README.md`.
+- Hay clientes/bindings Go, Node y Python, pero no ofrecen la misma superficie:
+  Go/Python conectan al HOT directo y Node tiene un wrapper con discrepancia de
+  serialización de `Buffer`. Ver `sdks/sdk.md`; ninguno equivale a paridad
+  completa ni a compatibilidad RESP.
 
 **Cierre**
 
-- Release tecnico del SDK Rust: builders direct/unified, contract tests de
-  ambos modos, reconexion al mismo target, backpressure tipada, no fallback,
-  docs de uso y gate local check/test/clippy/build.
+- Revalidar el release tecnico del SDK Rust sobre el árbol actual: builders
+  direct/unified, contract tests de ambos modos, reconexion al mismo target,
+  backpressure tipada, no fallback, docs de uso y gate local
+  check/test/clippy/build. La auditoría estática no ejecutó esos comandos.
 - Cierre profundo de producto: snapshots publicos de compatibilidad SemVer,
   RED/USE para pools, retries, reconnect, saturacion y latencia por target,
   observabilidad E2E y recertificacion global.

@@ -1,16 +1,16 @@
 # FASE 1 - CIERRE TECNICO
 
-Estado: IMPLEMENTADA, NO RECERTIFICADA BAJO LA POLITICA PRE-FASE 5  
+Estado de codigo al 2026-10-17: IMPLEMENTADA E INTEGRADA; CIERRE GLOBAL NO RECERTIFICADO
 Ultima certificacion historica: 2026-07-27  
 Ultima cobertura estructural historica: 2026-07-29 (`pre5-coverage`, `full`, `ok`)  
 Gate principal: `scripts/verify_fase1.sh`  
 Gate profundo: `scripts/verify_fase1_testing.sh full`
 
 > El cierre anterior queda suspendido por
-> `roadmap/fase_pre5_recertificacion_cierre.md`. La cobertura total ya esta
-> verde para el alcance anterior. La integracion posterior del segundo motor
+> `roadmap/fase_pre5_recertificacion_cierre.md`. El reporte full verde del
+> 2026-07-29 pertenece a un alcance anterior. La integracion posterior del segundo motor
 > RAM requiere nueva cobertura/mutation; exportacion OTEL end-to-end y el gate
-> global tambien siguen pendientes.
+> global tambien siguen pendientes. Ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 ## Actualizacion 2026-08-08
 

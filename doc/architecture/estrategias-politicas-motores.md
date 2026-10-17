@@ -3,6 +3,11 @@
 > Estado vigente: existen cinco motores independientes, un SDK común y un
 > gateway stateless. La integración funcional focal está verde; los gates
 > profundos MI.3-MI.7 y la recertificación global siguen pendientes.
+>
+> Auditoría estática 2026-10-17: cluster, Document DB y realtime tienen
+> componentes de biblioteca pero no están integrados al runtime; ver
+> `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`. No se reejecutaron
+> gates en esta auditoría.
 
 ## Mapa conceptual
 

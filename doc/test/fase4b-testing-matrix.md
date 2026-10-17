@@ -1,5 +1,9 @@
 # Matriz de testing de Fase 4.B
 
+**Estado de código auditado 2026-10-17:** semántica KV/pipeline implementada;
+gate focal latest `ok` de 2026-07-27, no es cierre de Fase 4 ni evidencia
+actual. Ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Alcance
 
 Esta matriz valida la integracion real de HOT/WARM con `KvUseCase`, la admision

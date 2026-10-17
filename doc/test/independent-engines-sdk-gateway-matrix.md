@@ -1,10 +1,11 @@
 # Independent Engines, SDK and Gateway Testing Matrix
 
-Status: MI.0 closed. MI.1-MI.7 are functionally implemented. MI.6 Rust SDK is
-ready for a technical release inside the `ultra-kv` crate. The latest MI.1
-mutation artifact has zero survivors, and focused five-engine/SDK/gateway tests
-are green. Canonical coverage and the remaining deep product gates are not
-current.
+Status at code audit 2026-10-17: MI.0 has a focused `ok` artifact; MI.1-MI.7
+have substantial functional implementations. Rust SDK release and product
+closure are not certified. Focused artifacts are dated 2026-07-31 to
+2026-08-03; the MI.1 mutation artifact reports zero survivors in its recorded
+scope. Canonical coverage predates later code and `mi1-mi2-deep/latest.json` is
+`failed`. See `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 | Requirement | Planned production scope | Required automated evidence | Required telemetry |
 |---|---|---|---|

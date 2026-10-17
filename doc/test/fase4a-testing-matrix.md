@@ -1,5 +1,9 @@
 # Matriz de testing de Fase 4.A
 
+**Estado de código auditado 2026-10-17:** política implementada; gate focal
+latest `ok` de 2026-07-27, no es cierre de Fase 4 ni evidencia actual. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Alcance
 
 Esta matriz aplica `testing-observabilidad-backend-guia.md` al contrato

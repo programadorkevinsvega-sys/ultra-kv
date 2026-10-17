@@ -1,5 +1,10 @@
 # Estrategias de Almacenamiento — UltraKV
 
+Estado de código auditado el 2026-10-17: estas estrategias describen el camino
+KV single-node; no certifican el cierre de sus fases. Cluster, Document DB y
+realtime tienen prototipos sin integración al runtime. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## 1. RAM Cache (`DashMap` sharded)
 - Capa en memoria con expiración lazy + sweeper batch.
 - Aproximación LFU/LRU por sampling para guiar evicción.
@@ -10,7 +15,7 @@
 - Persistencia en disco con segmentos append-only + CRC32.
 - `KeyDir` en memoria mapea clave → `(file, offset, length, timestamp)`.
 - Rotación y compactación por stale ratio.
-- `sync_data` después de ACK para operaciones durables.
+- `sync_data` antes del ACK para operaciones durables.
 
 ## 3. Clases de Almacenamiento: HOT / WARM / COLD / PERSISTENT
 
@@ -31,7 +36,8 @@
 - Backpressure: cola llena o timeout → rechazo/retry.
 - Backend dual:
   - **`io_uring` + `O_DIRECT`** para NVMe (sin page cache del kernel, buffers alineados con pool).
-  - **Fallback POSIX** si no hay `io_uring`.
+  - **POSIX** solo como backend explícito de test/benchmark; producción puede
+    exigir direct I/O con `fallback=deny`.
 - Cero asignaciones después del warmup (buffer pool reutilizado).
 - Shutdown: drenaje exacto de cola, replay preserva última versión en recuperación.
 

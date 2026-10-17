@@ -1,5 +1,9 @@
 # Matriz de Testing de Fase 0
 
+**Estado de código auditado 2026-10-17:** arquitectura implementada; el latest
+`ok` es de 2026-07-26 y no certifica el árbol actual. Matriz de alcance, no
+declaración de cierre. Ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 Esta matriz adapta `testing-observabilidad-backend-guia.md` al motor single-node
 UltraKV. Una categoria solo se declara cubierta cuando existe un comando y una
 evidencia ejecutable.

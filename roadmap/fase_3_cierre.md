@@ -1,6 +1,6 @@
 # FASE 3 - CIERRE TECNICO
 
-Estado: IMPLEMENTADA, NO RECERTIFICADA BAJO LA POLITICA PRE-FASE 5  \
+Estado de codigo al 2026-10-17: IMPLEMENTADA EN EL CAMINO HIBRIDO; CIERRE GLOBAL NO RECERTIFICADO  \
 Fecha de cierre original: 2026-07-05  \
 Ultima validacion integral: 2026-07-27  \
 Cobertura estructural recertificada: 2026-07-29 (`pre5-coverage`, `full`, `ok`)  \
@@ -8,8 +8,9 @@ Madurez: motor RAM/Bitcask single-node correcto, medible y resistente a fallos
 locales; no equivale a que el producto completo sea production-ready.
 
 > La certificacion historica queda suspendida por
-> `roadmap/fase_pre5_recertificacion_cierre.md`. La cobertura total ya esta
-> verde; RED/USE end-to-end y el gate global siguen pendientes.
+> `roadmap/fase_pre5_recertificacion_cierre.md`. El reporte full verde del
+> 2026-07-29 es historico; RED/USE end-to-end y el gate global siguen pendientes.
+> Ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 ## Actualizacion 2026-08-08
 

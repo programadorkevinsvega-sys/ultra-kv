@@ -1,8 +1,11 @@
 # Fase 4.D Testing Matrix
 
-Estado vigente: el gate funcional esta verde; el ultimo gate profundo
-`20260728T030446Z` permanece fallido por 57 mutantes sobrevivientes. La
-cobertura estructural global ya esta al 100%, pero no sustituye mutation.
+Estado de código auditado 2026-10-17: la instrumentación está implementada,
+pero `artifacts/verify/fase4d-testing/latest.json` (2026-07-28) está `failed`.
+La mutation encontró 57 mutantes sobrevivientes de 143. El reporte de cobertura
+full verde es del 2026-07-29 y cubre un alcance anterior, no el árbol actual.
+La existencia de gates focales verdes no cierra Fase 4. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 | Risk | Level | Executable evidence |
 |---|---|---|

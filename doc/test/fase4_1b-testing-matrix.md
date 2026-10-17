@@ -1,5 +1,9 @@
 # Matriz de testing de Fase 4.1.B
 
+**Estado de código auditado 2026-10-17:** subfase implementada; gate focal
+latest `ok` de 2026-07-27. No certifica cierre de Fase 4.1 ni del árbol actual.
+Ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Alcance
 
 Esta matriz cubre la cola WARM bounded, particionado estable, workers

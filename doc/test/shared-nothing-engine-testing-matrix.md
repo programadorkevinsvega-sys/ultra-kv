@@ -1,7 +1,9 @@
 # Shared-Nothing RAM Engine Testing Matrix
 
-Status: implementation and focused gate available; global recertification
-pending.
+Status at code audit 2026-10-17: engine/server/runtime implementation and a
+focused `ok` gate are present (latest artifact 2026-07-30); current global
+recertification remains pending. See
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 | Requirement | Production code | Automated evidence | Telemetry |
 |---|---|---|---|

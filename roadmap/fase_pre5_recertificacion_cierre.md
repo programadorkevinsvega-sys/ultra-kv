@@ -4,6 +4,18 @@ Estado: BLOQUEANTE - BASELINE DE COBERTURA HISTORICO; ALCANCE ACTUAL PENDIENTE
 
 Inicio: 2026-07-28
 
+## Auditoria de codigo 2026-10-17
+
+La revisión del árbol encontró que el baseline full `ok` del 2026-07-29
+precede al código de Document DB (fuentes modificados en agosto) y realtime
+(fuentes modificados en septiembre). Además, el último `pre5-security` está
+`failed` por `RUSTSEC-2025-0141` (bincode 1.3.3 sin mantenimiento), los gates
+`fase4-testing`/`fase4d-testing` están `failed` con 57 mutantes sobrevivientes,
+y no existe `artifacts/verify/pre5-recertification/latest.json`. Los gates
+Miri, chaos, DR, alertas y observabilidad verdes son evidencia especializada,
+no cierre global. El inventario de implementación está en
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 Alcance: todo el codigo y comportamiento creado en Fases 0, 1, 2, 3, 4 y
 4.1.
 

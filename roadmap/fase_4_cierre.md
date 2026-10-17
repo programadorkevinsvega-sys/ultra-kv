@@ -1,10 +1,15 @@
 # FASE 4 - CIERRE TECNICO DEL POLICY ENGINE
 
-Estado actual: IMPLEMENTADA, ABIERTA Y NO RECERTIFICADA; 4.A-4.D REQUIEREN EL GATE PRE-FASE 5  \
+Estado de codigo al 2026-10-17: IMPLEMENTADA FUNCIONALMENTE, ABIERTA Y NO RECERTIFICADA; 4.A-4.D REQUIEREN EL GATE PRE-FASE 5  \
 Documento creado: 2026-07-26  \
 Ultima auditoria: 2026-07-29  \
 Objetivo: cerrar al 100% la semantica HOT/WARM/COLD/PERSISTENT sin confundir
 este alcance con seguridad de red o release production-ready.
+
+Auditoria del arbol: `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+El `latest.json` de `fase4-testing` y el de `fase4d-testing` son `failed`
+(2026-07-28); los subgates verdes no cierran la fase completa. La cobertura
+full disponible es anterior al arbol actual.
 
 ## Actualizacion 2026-08-08
 
@@ -61,7 +66,7 @@ Pendiente actual:
 |---|---|---|---|---|
 | HOT | RAM -> ACK | RAM | nunca se persiste; rechaza si no hay capacidad | solo RAM, cero tombstones |
 | WARM | reservar cola -> RAM -> enqueue -> ACK | RAM con replica eventual | puede salir de RAM solo despues de persistir | RAM + tombstone ordenado en cola |
-| COLD | append -> ACK eventual | disco | cache solo como copia promovible | tombstone durable antes del ACK |
+| COLD | append -> ACK eventual | disco | cache solo como copia promovible | append eventual del tombstone antes del ACK; no implica sync durable |
 | PERSISTENT | append -> `sync_data` -> ACK | disco durable | cache solo si policy lo autoriza | tombstone durable antes del ACK |
 
 Una admision o transicion fallida conserva el estado anterior. No se permite

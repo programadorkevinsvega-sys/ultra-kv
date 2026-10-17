@@ -5,8 +5,9 @@ description: "Casos de uso del SDK de Python para UltraKV: conexión, CRUD con T
 
 Casos de uso del SDK de Python para UltraKV (`ultrakv`). Es un binding PyO3
 del SDK Rust: el protocolo nativo v2 corre en Rust y Python reutiliza los
-bounded pools (`EngineClientPool`). Compatible con la API de Redis (engine
-hot); `get` devuelve `bytes` como `redis-py` con `decode_responses=False`.
+bounded pools (`EngineClientPool`). Ofrece operaciones KV de estilo Redis para
+el engine HOT, pero habla el protocolo nativo binario UltraKV v2: no implementa
+RESP ni es intercambiable con Redis/redis-py. `get` devuelve `bytes`.
 
 ## Instalación
 

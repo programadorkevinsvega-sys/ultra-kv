@@ -1,7 +1,9 @@
 # Gaps de Testing y Observabilidad Backend
 
 Fuente auditada: `doc/test/testing-observabilidad-backend-guia.md`.
-Fecha de ultima actualizacion: 2026-08-08.
+Fecha de actualización anterior: 2026-08-08.
+Auditoría estática del árbol: 2026-10-17; ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 Este documento registra lo que UltraKV no cubre al 100% o no tiene
 implementacion real frente a la guia backend. La base KV single-node ya tiene
@@ -28,6 +30,15 @@ autoriza a declarar cumplimiento ni cierre de fase.
 - Actualizacion 2026-08-08: Native TCP v1 fue retirado del contrato activo.
   Servidor, SDK Rust y benchmark usan Native v2-only; los nombres de
   configuracion activos son `ULTRA_KV_TCP_V2_*`.
+- Auditoría estática 2026-10-17: el código de cluster, Document DB y realtime
+  sí existe, pero es parcial/no integrado; no debe registrarse como “sin
+  código” ni como fase cerrada. Ver
+  `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+- Evidencia al corte: `fase4-testing` y `fase4d-testing` fallan por 57
+  mutantes sobrevivientes en histogramas; `pre5-security` falla porque
+  `cargo-deny` bloquea `bincode 1.3.3` por `RUSTSEC-2025-0141`. Los `ok` de
+  Miri/chaos/DR/observabilidad son especializados e históricos, no aprobación
+  global ni certificación del árbol actual.
 - La ultima verificacion local del cambio v2-only ejecuto `cargo check`,
   `cargo test --workspace`, Clippy estricto y `cargo build --release --locked`
   en verde con endpoints de benchmark remotos neutralizados para no contaminar
@@ -73,17 +84,17 @@ autoriza a declarar cumplimiento ni cierre de fase.
 | 1.6 Loom/concurrencia | Parcial. Hay cobertura de atomics y pipeline WARM. | Modelar rutas nuevas: rate limit/auth bajo concurrencia real, pools SDK, cluster routing y replicacion. | 5-7 |
 | 1.7 Mutation | Parcial. Muchas fases verdes. | Reejecutar 4.D hasta cero sobrevivientes y exigir mutation para fases nuevas. | 4.D, cada fase |
 | 1.8 Fuzzing | Parcial alta en entradas KV actuales. | Fuzz para RESP, TLS framing si aplica, ACL, documentos, realtime y analytics. | 5.1, 9-11 |
-| 1.9 Miri | PASS actual. 20 pruebas sobre direct I/O, protocolo, cache e histogramas. | Reabrir al introducir nuevo `unsafe` o contrato de memoria. | Cada fase aplicable |
+| 1.9 Miri | PASS histórico: 20 pruebas en el gate del 2026-07-28 sobre el alcance ejercitado. | Repetir sobre el árbol actual y al introducir nuevo `unsafe` o contrato de memoria. | Pre-5/cada fase aplicable |
 | 1.10 Contract testing | Parcial alta. Contrato nativo v2 local, opcodes gateway `AUTH`/`HEALTH`/`READY`, ACL/cuotas por identidad y negativos TLS focales cubiertos. | Contratos publicos para SDK Rust/Node, RESP compatibility y contratos entre SDK/gateway/servidor con export E2E. | 5, 5.1 |
 | 1.11 Load/stress/soak | Parcial. Hay scripts y benchmarks. | Stress ceiling formal, soak largo reproducible, >RAM vigente y reportes comparables. | 4.1.E, 6 |
-| 1.12 Chaos | PASS para single-node: EAGAIN, short writes, CQE, ENOSPC, fallos de rotacion/compaction, saturacion, SIGKILL y recovery. | Chaos de red/particiones se vuelve aplicable al existir cluster. | 7 |
+| 1.12 Chaos | Gate single-node histórico `ok`: fallos de I/O, saturación, SIGKILL y recovery dentro de su alcance. | Repetir con el árbol actual; chaos de red/particiones aplica cuando cluster se integre. | Pre-5, 7 |
 | 1.13 Integridad de datos | Parcial alta local. | Reconciliacion periodica, cluster consistency, documentos, realtime y analytics. | 7, 9-11 |
 | 1.14 Security testing | Parcial alta. `clippy`/`cargo-deny`, gates de fase, controles focales de auth/rate-limit gateway Native v2, TLS nativo `rustls`, pruebas negativas TLS, ACL granular por identidad y cuotas por identidad cubiertas. | `cargo-audit` explicito, `cargo-geiger`, fuzz/soak adversarial del gateway, secrets scanning y validacion E2E de deployment. | 5.1, 8 |
-| 1.15 DR/restore drills | PASS local: checksum exacto, corrupcion fail-closed, RPO 0 y RTO < 30 s. | Repetir en staging y backup externo cuando exista despliegue. | 8 |
+| 1.15 DR/restore drills | PASS local histórico (2 pruebas, artefacto 2026-07-28). | Repetir y certificar sobre el árbol actual, staging y backup externo cuando exista despliegue. | Pre-5, 8 |
 | 1.16 Smoke post-deploy | Parcial local. | Smoke automatico post-deploy con version, entorno y rollback documentado. | 8 |
 | 1.17 E2E | Parcial KV/TCP; smoke OTEL automatizado pero no ejecutado. | Ejecutar el smoke Docker y ampliar a capacidades futuras cuando existan. | Pre-5, 5.1, 8-11 |
 | 2.1 OTEL/metricas/dashboards/alertas | Implementado, no certificado E2E. El fast path desactivado y el A/B on/off tienen tests y gate reproducible. | Ejecutar `verify_pre5_observability.sh e2e` y `benchmark_observability_overhead.sh full`, validar nombres reales y conservar evidencia. | Pre-5 |
-| 2.2 SLO/error budget | PASS actual. SLOs y burn-rate multi-window tienen pruebas deterministas de disparo/recuperacion. | Validar consumo operacional cuando exista trafico desplegado. | 8 |
+| 2.2 SLO/error budget | Implementación y gate histórico presentes; no hay uso operacional certificado. | Repetir el gate actual y validar consumo con tráfico desplegado. | Pre-5, 8 |
 | 2.3 Continuous profiling | Profiler Pyroscope integrado y configurable en el proceso. | Comprobar ingesta continua y medir overhead on/off. | Pre-5 |
 | 2.4 Exemplars | Spanmetrics genera exemplars con limite de cardinalidad. | Verificar Prometheus -> Tempo end-to-end y probar muestreo. | Pre-5 |
 | 2.5 Observabilidad de colas | WARM exporta depth, capacity, lag, batching, retries, fallos y latencias. | Validar series/alertas en stack real y medir overhead. | Pre-5 |
@@ -93,7 +104,7 @@ autoriza a declarar cumplimiento ni cierre de fase.
 | 2.9 Dashboards de negocio | No implementado. | Definir solo cuando existan producto, planes, usuarios o pagos. | 8+ |
 | 2.10 FinOps/costos | No implementado. | Costo por motor, disco, cloud, usuario/plan y alertas de anomalia. | 8+ |
 | 2.11 On-call | No implementado. | Grafana OnCall/PagerDuty/Opsgenie, severidades y escalamiento. | 8 |
-| 2.12 Runbooks por alerta | PASS. Las 14 alertas tienen severidad, enlace y pruebas de disparo/recuperacion. | Reabrir por cada alerta nueva. | Cada fase |
+| 2.12 Runbooks por alerta | Gate histórico `ok`; reporta 14 alertas/runbooks probados en julio. | Repetir con métricas y nombres del árbol actual; reabrir por alerta nueva. | Pre-5/cada fase |
 
 ## Estado Del Stack OTEL, Prometheus, Loki Y Grafana
 
@@ -104,8 +115,9 @@ autoriza a declarar cumplimiento ni cierre de fase.
 | Loki | No | Logs JSON diarios, Alloy, Loki, redaccion estatica y enlace por `trace_id` estan configurados. | Confirmar ingesta/correlacion real, drops, retencion y privacidad E2E. |
 | Grafana | No | Datasources y dashboard UltraKV estan provisionados como codigo. | Validar paneles/alertas contra datos reales y ampliar Bitcask/io_uring/SLO. |
 
-Conclusion: existe un baseline historico de cobertura estructural total, pero
-el alcance actual no esta certificado al 100%. Los componentes operacionales
+Conclusion: existe un baseline histórico de cobertura estructural total,
+fechado 2026-07-29 y anterior a fuentes actuales de Document DB/realtime. El
+alcance actual no está certificado al 100%. Los componentes operacionales
 tienen implementacion ejecutable, pero ninguno esta certificado al 100%
 end-to-end porque faltan exportacion real, overhead y validacion operacional de
 dashboards, alertas, profiling y correlacion.

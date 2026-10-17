@@ -1,6 +1,6 @@
 ---
 title: UltraKV vs Redis
-description: Campaña comparativa UltraKV (HOT, protocolo nativo v2) frente a Redis 8.10.0 en AWS, con sub-reportes por operación GET, PUT y TTL.
+description: Campaña comparativa UltraKV (HOT, protocolo nativo v2) frente a Redis 8.10.0 en AWS, con sub-reportes por operación GET, PUT, TTL y DELETE.
 ---
 
 <details class="collapsible" open>
@@ -73,6 +73,19 @@ Detalles: [sub-reporte PUT](put/).
 | 32 | 428 831 | 305 024 | 1.41× | 1 629 311 | 42 602 |
 
 Detalles: [sub-reporte TTL](ttl/).
+
+### DELETE
+
+| Concurrencia | UltraKV ops/s | Redis ops/s | × UltraKV | p99 UltraKV (µs) | p99 Redis (µs) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 926 604 | 455 871 | 2.03× | 236 | 475 |
+| 2 | 1 663 234 | 861 155 | 1.93× | 315 | 510 |
+| 4 | 2 578 247 | 1 218 579 | 2.12× | 470 | 1 150 |
+| 8 | 4 115 224 | 1 329 107 | 3.10× | 623 | 1 488 |
+| 16 | 6 314 284 | 1 333 611 | 4.74× | 787 | 3 775 |
+| 32 | 6 590 153 | 1 370 472 | 4.81× | 1 487 | 5 395 |
+
+Detalles: [sub-reporte DELETE](delete/).
 
 </details>
 

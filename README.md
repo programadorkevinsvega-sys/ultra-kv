@@ -6,10 +6,13 @@ HOT, Shared-Nothing, WARM, COLD y PERSISTENT. Cada destino tiene su propio
 namespace, topología, política de capacidad y límite de confirmación de
 escritura.
 
-> **Estado del proyecto:** versión `0.1.0` en desarrollo activo. El gateway
-> Native v2 ya tiene autenticación, health/readiness, rate limiting y TLS
-> nativo con `rustls`; aun así no debe tratarse como superficie pública cerrada
-> hasta completar ACL/cuotas, runbooks y recertificación de Fase 5.1. Consulte
+> **Estado del proyecto (auditoría de código 2026-10-17):** versión `0.1.0` en
+> desarrollo activo. El gateway Native v2 implementa autenticación,
+> health/readiness, rate limiting, ACL/cuotas por identidad y TLS nativo con
+> `rustls`, pero no está certificado como superficie pública. Cluster, Document
+> DB y realtime tienen componentes de biblioteca sin integración al runtime.
+> Consulte [la auditoría de código por fase](roadmap/auditoria_codigo_estado_fases_2026-10-17.md)
+> y
 > [Estado y limitaciones](#estado-y-limitaciones) antes de evaluar un
 > despliegue.
 
@@ -683,8 +686,13 @@ El repositorio contiene una implementación amplia y tooling profundo, pero no
 debe describirse todavía como listo para producción. Los límites relevantes
 son:
 
-- protocolo nativo sin autenticación, TLS, ACL ni protección para Internet;
-- sin replicación, consenso, clustering distribuido ni failover entre nodos;
+- los endpoints directos no incorporan por sí solos auth/TLS/ACL; el gateway
+  tiene controles, pero su cierre de seguridad y despliegue E2E están pendientes;
+- hay prototipos de shard map/RPC/replicación, pero no un cluster integrado al
+  runtime ni garantías verificadas de quorum/failover entre nodos;
+- Document DB y realtime son servicios de biblioteca en memoria, sin wiring de
+  producto, persistencia documental ni transporte realtime;
+- no hay implementación de servidor RESP ni compatibilidad de protocolo Redis;
 - sin migración o fallback automático entre motores;
 - WARM y COLD no ofrecen ACK durable;
 - PERSISTENT ofrece durabilidad local, no backup ni durabilidad multi-AZ;
@@ -692,7 +700,8 @@ son:
   requieren cierre completo;
 - observabilidad implementada pero pendiente de certificación E2E y presupuesto
   de overhead para el alcance actual;
-- el baseline canónico de cobertura no incluye todos los cambios recientes;
+- el baseline canónico full de cobertura es del 2026-07-29 y no incluye fuentes
+  posteriores de Document DB y realtime;
 - mutation, soak prolongado y recertificaciones profundas deben repetirse sobre
   el commit que se pretenda liberar;
 - resultados de benchmark son específicos del hardware, configuración y
@@ -706,6 +715,7 @@ fase sin evidencia JSON verde para el alcance vigente.
 
 ### Arquitectura
 
+- [Auditoría de implementación por código y estado de fases (2026-10-17)](roadmap/auditoria_codigo_estado_fases_2026-10-17.md)
 - [Estrategias, políticas y motores](doc/architecture/estrategias-politicas-motores.md)
 - [Baseline de motores independientes](doc/architecture/independent-engines-baseline.md)
 
@@ -722,6 +732,12 @@ fase sin evidencia JSON verde para el alcance vigente.
 ### Testing
 
 - [Guía de testing y observabilidad backend](doc/test/testing-observabilidad-backend-guia.md)
+- [Matriz de brechas y gates actuales](roadmap/testing_observabilidad_backend_gaps.md)
+- [Matriz de release — Fase 8](doc/test/fase8-release-testing-matrix.md)
+- [Matriz de cluster — Fase 7](doc/test/fase7-cluster-testing-matrix.md)
+- [Matriz de Document DB — Fase 9](doc/test/fase9-document-db-testing-matrix.md)
+- [Matriz de realtime — Fase 10](doc/test/fase10-realtime-testing-matrix.md)
+- [Matriz de readiness — Fases 11 y 12](doc/test/fase11-12-readiness-matrix.md)
 - [Matriz de motores, SDK y gateway](doc/test/independent-engines-sdk-gateway-matrix.md)
 - [Matriz Shared-Nothing](doc/test/shared-nothing-engine-testing-matrix.md)
 - [Brechas normativas actuales](roadmap/testing_observabilidad_backend_gaps.md)

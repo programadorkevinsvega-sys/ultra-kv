@@ -1,15 +1,16 @@
 # FASE 0 - CIERRE TECNICO
 
-Estado: IMPLEMENTADA, NO RECERTIFICADA BAJO LA POLITICA PRE-FASE 5  
+Estado de codigo al 2026-10-17: IMPLEMENTADA EN SU ALCANCE ARQUITECTONICO; CIERRE GLOBAL NO RECERTIFICADO
 Ultima certificacion historica: 2026-07-26  
 Cobertura estructural recertificada: 2026-07-29 (`pre5-coverage`, `full`, `ok`)  
 Gate: `scripts/verify_fase0.sh`  
 Resultado historico: `OK`; recertificacion global pendiente
 
 > El cierre anterior queda suspendido por
-> `roadmap/fase_pre5_recertificacion_cierre.md`. La cobertura total ya esta
-> verde; observabilidad E2E, mutation/soak aplicables y el gate global siguen
-> bloqueando la recertificacion.
+> `roadmap/fase_pre5_recertificacion_cierre.md`. El reporte full verde es del
+> 2026-07-29 y no certifica el arbol actual; observabilidad E2E, mutation/soak
+> aplicables y el gate global siguen bloqueando la recertificacion. Ver la
+> auditoria de codigo `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 ## Actualizacion 2026-08-08
 

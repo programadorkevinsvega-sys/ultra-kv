@@ -1,5 +1,10 @@
 # Fase 4.1.E Testing Matrix
 
+**Estado de código auditado 2026-10-17:** tooling de benchmark/soak presente;
+gate funcional latest `ok` de 2026-07-28 registró solo 3 tests. No demuestra
+soak prolongado ni cierre de Fase 4.1. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 Estado vigente: el benchmark inicial esta verde, pero no satisface el gate
 actual de cinco repeticiones, schema v2 y soak mayor que RAM sobre NVMe.
 

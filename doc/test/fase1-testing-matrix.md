@@ -1,5 +1,10 @@
 # Matriz de Testing y Observabilidad de Fase 1
 
+**Estado de código auditado 2026-10-17:** KV RAM/TCP v2 y SDK están integrados;
+los latest `ok` son de 2026-07-27 y preceden la recertificación del alcance
+actual. No es cierre vigente. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 Esta matriz adapta `testing-observabilidad-backend-guia.md` al KV RAM/TCP
 single-node. Solo se marca como cubierta una categoria con evidencia
 ejecutable.

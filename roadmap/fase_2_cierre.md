@@ -1,6 +1,6 @@
 # FASE 2 - CIERRE TECNICO
 
-Estado: IMPLEMENTADA, NO RECERTIFICADA BAJO LA POLITICA PRE-FASE 5  
+Estado de codigo al 2026-10-17: IMPLEMENTADA E INTEGRADA; CIERRE GLOBAL NO RECERTIFICADO
 Fecha de cierre original: 2026-07-05  
 Ultima validacion integral: 2026-07-27  
 Cobertura estructural recertificada: 2026-07-29 (`pre5-coverage`, `full`, `ok`)  
@@ -8,9 +8,11 @@ Madurez: persistencia local durable y recuperable para un nodo; no equivale
 a release production-ready del producto completo.
 
 > La certificacion historica queda suspendida por
-> `roadmap/fase_pre5_recertificacion_cierre.md`. La cobertura total ya esta
-> verde; la telemetria Bitcask/WAL end-to-end y el gate global siguen
+> `roadmap/fase_pre5_recertificacion_cierre.md`. El reporte full verde de
+> 2026-07-29 corresponde a un alcance anterior; la telemetria Bitcask/WAL
+> end-to-end y el gate global siguen
 > pendientes.
+> Auditoria actual del arbol: `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 ## Actualizacion 2026-08-08
 

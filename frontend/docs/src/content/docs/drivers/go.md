@@ -5,8 +5,11 @@ description: "Casos de uso del SDK de Go para UltraKV: conexión, CRUD con TTL, 
 
 Casos de uso del SDK de Go para UltraKV (`ultrakv/client`, engine `hot`).
 Es un cliente **TCP puro en Go** que habla el protocolo nativo v2 binario,
-con la misma superficie que el SDK Rust: pool acotado, `AcquireTimeout` y
-reconexión perezosa. Estilo `go-redis` en la superficie básica.
+para el destino HOT. Incluye pool acotado, `AcquireTimeout` y reconexión
+perezosa. La API es de estilo Redis para operaciones básicas, pero no habla
+RESP, no es intercambiable con `go-redis` y no ofrece los cinco destinos del
+SDK Rust. No se certificó como release en la auditoría de código
+2026-10-17; ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 ## Requisitos
 

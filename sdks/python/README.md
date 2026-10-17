@@ -1,9 +1,13 @@
 # ultrakv-client
 
-SDK de Python para **UltraKV**, compatible con la API de Redis (engine hot).
+Binding de Python para **UltraKV** con API KV de estilo Redis (engine HOT). No
+implementa RESP ni es intercambiable con Redis.
 El protocolo nativo v2 es binario y se ejecuta en Rust: Python solo abre sockets
 TCP, serializa comandos y lee respuestas, reutilizando los bounded pools del SDK
-Rust (`EngineClientPool`).
+Rust (`EngineClientPool`). La implementación observada conecta al endpoint
+directo HOT; no ofrece routing a los cinco motores. Build/distribución y
+compatibilidad no se han certificado en esta auditoría. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 ## Instalación
 
@@ -42,8 +46,8 @@ devuelve `bytes` (como `redis-py` con `decode_responses=False`).
 
 ## API
 
-La superficie es **idéntica a la del SDK Rust** (`UltraKvClient`): solo existen
-los métodos que existen en Rust.
+La superficie cubre operaciones HOT básicas; no expone los cinco pools por
+destino del SDK Rust.
 
 | Método | Descripción |
 | --- | --- |

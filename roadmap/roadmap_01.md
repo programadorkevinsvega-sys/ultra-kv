@@ -1,9 +1,12 @@
 # ROADMAP_01 - UltraKV Hybrid Storage Engine (Rust)
 
 Estado del documento: FUENTE DE VERDAD TECNICA  
-Ultima auditoria: 2026-08-08
-Alcance actual: motor KV single-node con dos runtimes RAM oficiales, Bitcask,
-TCP nativo v2-only, SDK y benchmarks.
+Ultima auditoria documental anterior: 2026-08-08
+Auditoria estatica de codigo: 2026-10-17 — ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+Alcance observado en runtime: KV single-node con dos runtimes RAM oficiales,
+Bitcask, TCP nativo v2-only, SDK y gateway. Cluster, Document DB y realtime
+tienen componentes de biblioteca, pero no estan integrados al runtime.
 
 Bloqueo actual: Fase 5 no puede declararse cerrada ni pasar a release hasta
 cerrar `roadmap/fase_pre5_recertificacion_cierre.md`.
@@ -48,26 +51,37 @@ SDK Rust v2 funcional. Incompleto para cierre de producto: recertificacion
 pre-Fase 5, cobertura canonica vigente, mutation/soak globales, observabilidad
 E2E, seguridad de red, release SDK y SDK Node con paridad completa.
 
+## Auditoria de codigo 2026-10-17
+
+La inspeccion del codigo corrige los estados de varias fases posteriores que
+se habian marcado como no iniciadas o completadas sin integracion. Cluster,
+Document DB y realtime tienen prototipos; no se deben describir como fases
+completadas del producto. La cobertura full disponible es de 2026-07-29 y los
+fuentes de Document DB/realtime tienen cambios posteriores. No se marco ninguna
+fase como cerrada al 100% porque no hay gate global vigente que cubra el arbol
+actual. El informe detallado enumera codigo, wiring, pruebas y faltantes por
+fase: `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## 3. Estado ejecutivo
 
-| Fase | Estado | Implementado | Falta principal |
+| Fase | Estado de código al 2026-10-17 | Implementado observado | Falta principal |
 |---|---|---|---|
-| 0 - Arquitectura | IMPLEMENTADA, NO RECERTIFICADA | DDD/Clean, ADRs, testing profundo y cobertura total | Hacer scope-aware el gate historico de `unsafe` y pasar pre-Fase 5 |
-| 1 - KV RAM/TCP | IMPLEMENTADA, NO RECERTIFICADA | DashMap hibrido y shared-nothing HOT, KV/TTL, TCP bounded, SDKs, telemetria y shutdown | Cobertura/mutation del nuevo alcance, benchmark de regresion, OTEL E2E y gate global |
-| 2 - Bitcask | IMPLEMENTADA, NO RECERTIFICADA | Replay acotado, crash recovery, ACK durable, timer, fsync de directorio y cobertura total | Telemetria E2E y gate global |
-| 3 - Hibrido | IMPLEMENTADA, NO RECERTIFICADA | Eviction/promotion race-safe, TTL, items unicos, fallos, carga y cobertura total | RED/USE E2E y gate global |
-| 4 - Policy Engine | IMPLEMENTADA, NO RECERTIFICADA | Policy, HOT/WARM/COLD/PERSISTENT, matriz 4x4 y alertas locales | Mutation vigente, OTEL y gate pre-Fase 5 |
-| 4.1 - Escritura | IMPLEMENTADA, NO RECERTIFICADA | Pipeline, backpressure, recovery, POSIX, io_uring/O_DIRECT, pools y cobertura total | Soak, OTEL y gate pre-Fase 5 |
-| Pre-5 - Recertificacion | EN IMPLEMENTACION; BLOQUEANTE | Baseline previo full 100%; Miri/chaos/DR/alertas verdes | Recertificar el alcance multi-engine actual, E2E, seguridad, mutation, soak, gates historicos y gate global |
-| 5 - SDK Rust | LISTA PARA RELEASE TECNICO, NO CIERRA PRODUCTO COMPLETO | SDK Rust v2 direct/unified, builders publicos, pools por motor, cliente sharded, docs de release y benchmark integrado | Recertificacion Pre-5, observabilidad E2E SDK/gateway y seguridad de red del producto |
-| 5.1 - Gateways | PARCIAL ALTA | Native v2-only listo como contrato nativo; gateway unificado stateless con AUTH/HEALTH/READY, TLS nativo `rustls`, ACL/cuotas por identidad, rate limit por conexion y modo publico fail-closed ante config insegura | Export OTEL/Prometheus del gateway, benchmark TLS comparativo, hot reload de certificados si aplica, Command Layer publico, RESP si se mantiene y contratos externos |
-| 6 - Performance | EN PROGRESO PARCIAL | Criterion, allocation tests, framework comparativo | Runner unico y comparacion mismo protocolo |
-| 7 - Cluster | NO INICIADA | Requisitos iniciales | Node identity, VPC-only, shard map, routing, replicacion, rebalancing y fabric distribuido |
-| 8 - Release base | NO INICIADA | Checklist definido | Cerrar todos los gates de produccion single-node |
-| 9 - Document DB | NO INICIADA | Requisitos incorporados desde prompts | Collections, documentos, modos, indices, queries y optimizer |
-| 10 - Realtime DB | NO INICIADA | Requisitos incorporados desde prompts | Event bus, subscriptions, WebSocket/streaming, replay, presence y ordering |
-| 11 - Analytics/OLAP | NO INICIADA | Requisitos incorporados desde prompts | Ingestion, aggregations, materialized views, streaming windows, DSL y columnar |
-| 12 - Redis Parity selectiva | NO INICIADA | Requisitos incorporados desde `promt/Roadmap09.md` | ADRs de producto, contrato publico, subconjunto RESP inicial, hashes/sorted sets, ACL granular y exclusiones |
+| 0 - Arquitectura | IMPLEMENTADA; RECERTIFICACION PENDIENTE | Capas y composition root presentes | Cobertura/trazabilidad full actual y gates globales |
+| 1 - KV RAM/TCP | IMPLEMENTADA E INTEGRADA; RECERTIFICACION PENDIENTE | Motores RAM, TCP v2, SDK Rust, gateway y modo `all` | Gates actuales para nuevo alcance, seguridad, telemetria y regresion |
+| 2 - Bitcask | IMPLEMENTADA E INTEGRADA; RECERTIFICACION PENDIENTE | Repositorio, motores de disco, recovery y lifecycle | Evidencia vigente de durability, errores, soak y observabilidad |
+| 3 - Hibrido | IMPLEMENTADA EN EL CAMINO HIBRIDO; RECERTIFICACION PENDIENTE | Cache, placement, eviction, promotion y TTL | Certificar el camino actual junto a motores autonomos |
+| 4 - Policy Engine | IMPLEMENTADA FUNCIONALMENTE; ABIERTA | Policy y clases de storage usadas por motores | Resolver gates profundos fallidos y recertificar globalmente |
+| 4.1 - Escritura | IMPLEMENTADA FUNCIONALMENTE; ABIERTA | Pipeline bounded, batching y backends POSIX/io_uring/O_DIRECT | Soak/comparativa/mutation/cobertura actuales y gate global |
+| Pre-5 - Recertificacion | BLOQUEANTE; PARCIAL | Gates especializados historicos, cobertura full de alcance anterior | Seguridad fallida, gates profundos fallidos y falta gate global vigente |
+| 5 - SDK | RUST IMPLEMENTADO; OTROS SDKs DESIGUALES; RELEASE PENDIENTE | Clientes/pools Rust; codigo Go, Node y Python | Paridad, tests por lenguaje, versionado/publicacion y recertificacion |
+| 5.1 - Gateway | IMPLEMENTACION SUSTANCIAL; CIERRE PARCIAL | Native v2, AUTH/HEALTH/READY, TLS, ACL/cuotas y rate limit | Seguridad E2E, telemetry/overhead, release; RESP no encontrado |
+| 6 - Performance | FRAMEWORK IMPLEMENTADO; CAMPAÑA PARCIAL | Criterion, framework, métricas de proceso/topología y reportes | A/B actual reproducible, equivalencia de protocolo y evidencia de cierre |
+| 7 - Cluster | PROTOTIPO PARCIAL, NO INTEGRADO | Código de shard map, RPC, routing, replicación y migración | ACK/quorum, runtime, mTLS/identidad, failover y rebalancing probados |
+| 8 - Release base | NO IMPLEMENTADA COMO PROCESO | Runbooks y scripts de verificación | CI/release, SBOM/firma, soporte, despliegue/rollback y gates previos |
+| 9 - Document DB | PROTOTIPO CRUD/QUERY EN MEMORIA | Servicio, índices y optimizador exportados como biblioteca | Persistencia, policy real, wiring, API de red y recuperación |
+| 10 - Realtime DB | PROTOTIPO EN MEMORIA | Bus, suscripciones, presencia, replay limitado y codec | Log durable real, conexión a writes, transporte y runtime |
+| 11 - Analytics/OLAP | NO IMPLEMENTADA | No se hallaron módulos productivos | Diseñar contrato y luego construir ingestion/aggregation/storage |
+| 12 - Redis Parity selectiva | NO IMPLEMENTADA COMO SERVIDOR RESP | Native v2 nativo; Redis usado como referencia de benchmark | ADR/alcance, servidor RESP, comandos y gates de compatibilidad |
 
 ## 4. Madurez real del producto
 
@@ -81,7 +95,7 @@ E2E, seguridad de red, release SDK y SDK Node con paridad completa.
 | Seguridad de red | Media en gateway Native v2, no certificada E2E | Gateway Native v2 con auth, TLS nativo, autorizacion por identidad, cuotas y rate limits; faltan export E2E, fuzz/soak adversarial, hardening de deployment e integracion RESP si se mantiene |
 | Optimizacion | Media-alta single-node | Bytes, borrowing, mimalloc, DashMap, shared-nothing owner-thread, prototipo Bitcask directo, atomicos alineados, pool directo e `io_uring`; faltan soak y regression gates finales |
 | Observabilidad | Alta en implementacion, no certificada | OTLP, Prometheus, Tempo, Loki, Grafana, Pyroscope, exemplars, fast path TCP y A/B OTEL con presupuestos; faltan E2E y evidencia `full` de overhead |
-| Operacion/Release | Media | Shutdown graceful, CI, smoke y gates; faltan health/readiness y empaquetado |
+| Operacion/Release | Parcial | Shutdown graceful, runbooks y CI de calidad (`.github/workflows/quality.yml`); falta release, SBOM/firma, empaquetado y despliegue/rollback |
 
 Conclusion: UltraKV es un motor single-node serio, modular y medible, con
 PERSISTENT durable en almacenamiento local. Todavia no es correcto llamarlo
@@ -466,7 +480,7 @@ Evidencia 4.1.E implementada:
 
 ### Fase 5 - SDK Rust profesional
 
-Estado: LISTA PARA RELEASE TECNICO; RECERTIFICACION DE PRODUCTO PENDIENTE
+Estado de codigo al 2026-10-17: SDK RUST IMPLEMENTADO; RELEASE NO CERTIFICADO; SDKs NO RUST DESIGUALES
 
 La separación de destinos y el SDK común se ejecuta mediante
 `roadmap/motores_independientes_sdk_unificado.md` y ADR 0011. MI.0 está cerrada;
@@ -496,13 +510,18 @@ Ya existe:
 - Evidencia focal verde en `artifacts/verify/mi1-protocol-foundation/latest.json`
   y `artifacts/verify/mi2-hot-engine/latest.json`.
 - Documentacion de release versionada en `sdks/rust/README.md`.
+- Hay clientes/bindings Go, Node.js y Python en `sdks/`; Go y Python son
+  clientes HOT directos en el código observado, mientras Node expone wrapper
+  TypeScript con modo direct/unified. Ninguno se puede equiparar a paridad
+  completa del SDK Rust sin ejecutar y completar sus matrices de plataforma,
+  contrato y release. No son clientes Redis por RESP.
 
 Pendiente:
 
-- No bloquea el release tecnico del SDK Rust: health/readiness del gateway,
-  RED/USE completo para SDK/gateway, caos de backend aislado, coverage
-  canonica global, mutation MI.3-MI.7, fuzz, Miri/Loom, recovery, soak NVMe y
-  comparacion de overhead directo/unificado.
+- Para declarar release técnico del SDK Rust todavía falta evidenciar
+  compatibilidad, packaging y gates del alcance actual: health/readiness del
+  gateway, RED/USE SDK/gateway, caos, cobertura canónica, mutation MI.3-MI.7,
+  fuzz, recovery, soak NVMe y overhead directo/unificado.
 - Sigue bloqueando el release production-ready del producto completo:
   recertificacion Pre-5, seguridad de red, auth/TLS/rate limiting y
   observabilidad E2E.
@@ -520,11 +539,14 @@ Comandos comunes minimos:
 
 - `PING`, `GET`, `SET`, `DEL`, `INFO`.
 
-RESP:
+RESP (objetivo aún no implementado en el árbol auditado):
 
-- Compatible con clientes Redis para el subconjunto soportado.
-- Respuestas estables: OK, bulk string, nil, integer y error.
-- Parser incremental con limites y fuzzing.
+- Se conserva como objetivo de compatibilidad con clientes Redis para el
+  subconjunto que se apruebe.
+- Respuestas objetivo: OK, bulk string, nil, integer y error.
+- Parser incremental con limites y fuzzing requeridos antes de implementarlo.
+- No hay parser/servidor RESP en `src/`; Redis no puede conectarse a UltraKV
+  mediante su protocolo actual. El contrato disponible es Native v2.
 
 Native v2:
 
@@ -589,7 +611,7 @@ Ya existe:
 - Comparaciones historicas contra Redis-like engines.
 - Un unico `benchmark_framework`; el runner legado fue retirado y
   `scripts/run_benchmarks.sh` conserva compatibilidad de flags/artefactos.
-- Esquema de reporte v8 con operaciones por tipo, bytes logicos, contadores
+- Esquema de reporte v13 con operaciones por tipo, bytes logicos, contadores
   completos de WAL/segmentos/recovery/compaction, gauges finales y metricas
   derivadas de almacenamiento sin instrumentacion por operacion. Declara el
   ciclo de preparacion, mantiene checkpoints atomicos y reutiliza un baseline
@@ -615,7 +637,8 @@ Pendiente:
 
 ### Fase 7 - Escalabilidad y cluster
 
-Estado: COMPLETADA
+Estado de codigo: PROTOTIPO PARCIAL, NO INTEGRADO AL RUNTIME, NO CERRADO
+Auditoria: 2026-10-17; ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 Objetivo: convertir el single-node en un cluster con ownership de keys,
 
@@ -651,13 +674,24 @@ Entregables generales:
 - Aislamiento de tenant desde la derivacion de clave.
 - Chaos tests deterministas: crash, partition y latency.
 
-No implementado todavia: no existe shard map, routing remoto, RPC entre nodos,
-replicacion, failover ni migration. Hasta cerrar esta fase, el producto sigue
-siendo single-node.
+Implementacion observada en codigo: existen tipos/configuracion de identidad,
+hash slots, shard map, router, RPC server/client/pool, replication manager y
+slot migration manager, ademas de `tests/cluster_shard_map.rs`,
+`tests/cluster_rpc_routing.rs` y `tests/cluster_chaos.rs`. Por tanto, no es
+correcto describir la fase como “sin código”.
+
+Limites encontrados: `src/main.rs` no crea `ClusterConfig`, `ClusterRouter` ni
+`ClusterRpcServer`; la selección oficial del runtime sigue siendo single-node.
+El handler de replica no registra ACK en `ReplicationManager`, aunque el
+camino de quorum espera esos ACK. El filtro de IP privada no equivale a
+autenticación de nodo o mTLS. Por tanto, la fase sigue siendo prototipo: no se
+declara routing de producto, quorum, failover o rebalancing cerrado. Mantener
+todos los objetivos 7.A-7.G anteriores como alcance pendiente hasta integrar
+y validar cada uno.
 
 ### Fase 8 - Release de producto base
 
-Estado: NO INICIADA
+Estado: NO INICIADA COMO FASE DE RELEASE; CI DE CALIDAD PARCIAL EXISTENTE
 
 Resultado esperado:
 
@@ -669,7 +703,8 @@ Resultado esperado:
 
 ### Fase 9 - Document DB / Mongo-like layer
 
-Estado: COMPLETADA
+Estado de codigo: PROTOTIPO CRUD/QUERY EN MEMORIA, NO INTEGRADO AL RUNTIME
+Auditoria: 2026-10-17; ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 Objetivo: agregar una capa documental sobre el motor KV sin romper el core ni
 
@@ -694,9 +729,24 @@ Gates minimos: contract tests KV/document, property tests de queries, fuzz de
 parser JSON, mutation de optimizer, recovery de indices y benchmarks con y sin
 indice.
 
+Implementacion observada en codigo: `DocumentService`, `DocumentEngine`,
+`IndexRegistry` y `QueryOptimizer` implementan CRUD, actualizacion parcial,
+consultas, indices hash/BTree, ordenamiento y paginacion. Hay tests internos y
+`tests/document_db_e2e.rs`; los tipos se exportan en `src/lib.rs`.
+
+Limites encontrados: `DocumentEngine` guarda en un `DashMap`, no en Bitcask ni
+en los motores autonomos; el modo documental no enruta por la policy KV. No hay
+wiring en `src/bootstrap/wiring.rs`, seleccion en `src/main.rs` ni protocolo
+de red para documentos. Atomicidad frente a concurrencia, persistencia/recovery,
+fuzz/mutation y cobertura actual siguen pendientes. La prueba E2E disponible es
+de biblioteca, no de servidor/SDK. Los objetivos anteriores de esta fase se
+conservan y no se consideran satisfechos por el prototipo actual.
+
 ### Fase 10 - Realtime DB / Subscriptions
 
-Estado: COMPLETADA
+Estado de codigo: PROTOTIPO DE BIBLIOTECA EN MEMORIA, NO INTEGRADO A WRITES NI
+TRANSPORTE
+Auditoria: 2026-10-17; ver `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 Objetivo: convertir writes documentales en eventos consumibles por clientes
 
@@ -717,6 +767,18 @@ Entregables:
 
 Gates minimos: tests de entrega exacta/duplicada, reconnect replay, backpressure
 de clientes lentos, fuzz de mensajes, chaos de desconexion y metricas de lag.
+
+Implementacion observada en codigo: existen `RealtimeService`, bus de
+broadcast, subscription engine, session/presence manager, replay y codec, con
+pruebas en `tests/realtime_subscriptions_e2e.rs`.
+
+Limites encontrados: el servicio no se invoca desde `DocumentService`, el
+camino KV ni `main.rs`; no hay servidor WebSocket/streaming conectado. Aunque
+la estructura se llama `DurableEventLog`, usa `RwLock<VecDeque<_>>` en memoria,
+con capacidad acotada, y se pierde al reiniciar. El replay solo opera sobre lo
+que permanece en ese buffer. Backpressure/autenticacion/transporte/recovery
+durable y gates integrales siguen pendientes. Se conservan todos los objetivos
+10.A y gates anteriores como requisitos, no como funciones completadas.
 
 ### Fase 11 - Analytics / Aggregations Engine
 

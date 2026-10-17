@@ -11,6 +11,16 @@ Estado posterior: los faltantes detectados aqui fueron incorporados en
 Este documento queda como evidencia de auditoria, no como lista vigente de
 requisitos pendientes de plan.
 
+## Revalidacion contra codigo 2026-10-17
+
+La tabla y las secciones siguientes conservan el análisis histórico de julio.
+La inspección actual encontró prototipos para Cluster (Fase 7), Document DB
+(Fase 9) y Realtime DB (Fase 10), por lo que las filas “No implementado” ya no
+describen el árbol actual. Los tres siguen parciales y sin integración al
+runtime; los objetivos originales no se consideran cerrados. Fase 11 continúa
+sin módulos de producto y Fase 12 no tiene servidor RESP. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Resumen Ejecutivo
 
 El roadmap implementa el motor KV single-node hasta Fase 4.1:

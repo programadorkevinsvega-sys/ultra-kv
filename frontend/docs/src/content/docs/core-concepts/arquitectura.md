@@ -6,6 +6,11 @@ description: "Cómo funciona UltraKV internamente: capas, concurrencia y clases 
 Descripción general de la arquitectura de UltraKV, pensada para entender qué
 hay detrás de cada operación.
 
+El runtime de producto cubre los cinco motores KV y el gateway. Cluster,
+Document DB y realtime tienen prototipos de biblioteca, sin integración al
+arranque principal; esta distinción está detallada en
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Capas del sistema
 
 UltraKV se organiza por capas con dependencias dirigidas hacia el dominio:
@@ -45,4 +50,6 @@ Las escrituras WARM pasan por una cola acotada con backpressure:
 
 Workers particionados por hash (FNV-1a) escriben en disco con
 `io_uring`/`O_DIRECT` y buffer pool reutilizado (cero asignaciones tras el
-warmup). Si `io_uring` no está disponible, se usa fallback POSIX.
+warmup). POSIX es una configuración explícita de benchmark/test; el perfil de
+producción puede exigir `fallback=deny` y rechazar inicio si direct I/O no está
+disponible.

@@ -6,15 +6,20 @@ description: Reportes públicos de rendimiento de UltraKV frente a Redis, Valkey
 <details class="collapsible" open>
 <summary>Sinopsis</summary>
 
-Sección pública de reportes de rendimiento de UltraKV. Cada campaña publica su
-reporte canónico, su interpretación y los comandos exactos para reproducirla.
+Sección pública de resultados de rendimiento de UltraKV. Las campañas AWS
+contra Redis enlazan sus reportes JSON/CSV/Markdown canónicos en `reports/`.
+Las páginas de Valkey y Dragonfly conservan sus resultados publicados y los
+comandos descritos, pero sus reportes fuente no están presentes en este
+checkout y aquí no se pueden auditar de forma independiente.
 
 </details>
 
 <details class="collapsible" open>
 <summary>Qué se publica</summary>
 
-- Reportes JSON/CSV/Markdown canónicos de cada campaña en `reports/`.
+- Reportes JSON/CSV/Markdown canónicos de la campaña AWS contra Redis en
+  `reports/`; otras campañas requieren recuperar sus artefactos fuente para
+  que también sean verificables desde este árbol.
 - Comparativas frente a alternativas del mercado, cada una con sub-reportes
   por operación:
   - [UltraKV vs Redis](ultrakv-vs-redis/) — [GET](ultrakv-vs-redis/get/) · [PUT](ultrakv-vs-redis/put/) · [TTL](ultrakv-vs-redis/ttl/) · [DELETE](ultrakv-vs-redis/delete/)
@@ -46,10 +51,10 @@ reporte canónico, su interpretación y los comandos exactos para reproducirla.
 | UltraKV vs Redis — PUT (12M claves, 256 B, pipeline 200) | 2026-08-05 | UltraKV · Redis 8.10.0 | [PUT](ultrakv-vs-redis/put/) |
 | UltraKV vs Redis — TTL (12M claves, 256 B, pipeline 200) | 2026-08-05 | UltraKV · Redis 8.10.0 | [TTL](ultrakv-vs-redis/ttl/) |
 | UltraKV vs Redis — DELETE (12M claves, 256 B, pipeline 200) | 2026-08-05 | UltraKV · Redis 8.10.0 | [DELETE](ultrakv-vs-redis/delete/) |
-| UltraKV vs Valkey — GET (8M claves, 256 B, pipeline 8) | 2026-08-01 | UltraKV 0.1.0 · Valkey 9.1.1 | [GET](ultrakv-vs-valkey/get/) |
-| UltraKV vs Valkey — PUT (8M claves, 256 B, pipeline 8) | 2026-08-01 | UltraKV 0.1.0 · Valkey 9.1.1 | [PUT](ultrakv-vs-valkey/put/) |
-| UltraKV vs Dragonfly — GET (8M claves, 256 B, pipeline 8) | 2026-08-01 | UltraKV 0.1.0 · Dragonfly df-v1.38.0 | [GET](ultrakv-vs-dragonfly/get/) |
-| UltraKV vs Dragonfly — PUT (8M claves, 256 B, pipeline 8) | 2026-08-01 | UltraKV 0.1.0 · Dragonfly df-v1.38.0 | [PUT](ultrakv-vs-dragonfly/put/) |
+| UltraKV vs Valkey — GET (8M claves, 256 B, pipeline 8; artefactos fuente no disponibles aquí) | 2026-08-01 | UltraKV 0.1.0 · Valkey 9.1.1 | [GET](ultrakv-vs-valkey/get/) |
+| UltraKV vs Valkey — PUT (8M claves, 256 B, pipeline 8; artefactos fuente no disponibles aquí) | 2026-08-01 | UltraKV 0.1.0 · Valkey 9.1.1 | [PUT](ultrakv-vs-valkey/put/) |
+| UltraKV vs Dragonfly — GET (8M claves, 256 B, pipeline 8; artefactos fuente no disponibles aquí) | 2026-08-01 | UltraKV 0.1.0 · Dragonfly df-v1.38.0 | [GET](ultrakv-vs-dragonfly/get/) |
+| UltraKV vs Dragonfly — PUT (8M claves, 256 B, pipeline 8; artefactos fuente no disponibles aquí) | 2026-08-01 | UltraKV 0.1.0 · Dragonfly df-v1.38.0 | [PUT](ultrakv-vs-dragonfly/put/) |
 
 Los artefactos canónicos (`report.json`, `report.csv`, `report.md`) viven en
 `reports/` — por ejemplo

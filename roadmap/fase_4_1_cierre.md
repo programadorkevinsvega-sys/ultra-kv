@@ -1,10 +1,15 @@
 # FASE 4.1 - CIERRE TECNICO DEL PIPELINE DE ESCRITURA
 
-Estado actual: IMPLEMENTADA, ABIERTA Y NO RECERTIFICADA; 4.1.A-4.1.E REQUIEREN EL GATE PRE-FASE 5  \
+Estado de codigo al 2026-10-17: IMPLEMENTADA FUNCIONALMENTE, ABIERTA Y NO RECERTIFICADA; 4.1.A-4.1.E REQUIEREN EL GATE PRE-FASE 5  \
 Documento creado: 2026-07-26  \
 Ultima auditoria: 2026-07-30  \
 Objetivo: implementar persistencia WARM asincrona, bounded y observable, mas
 un backend Linux `io_uring`/`O_DIRECT` verificable y con fallback controlado.
+
+Auditoria del arbol: `roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+Los latest de 4.1.A-4.1.E son gates focales de julio, varios con tests
+ignorados; 4.1.E reporta solo tres tests funcionales. No equivalen a soak,
+comparativa de backend ni recertificacion actual.
 
 ## Actualizacion 2026-08-08
 

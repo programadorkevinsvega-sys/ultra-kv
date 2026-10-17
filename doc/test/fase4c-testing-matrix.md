@@ -1,5 +1,10 @@
 # Matriz de testing de Fase 4.C
 
+**Estado de código auditado 2026-10-17:** serialización/transiciones
+implementadas; gates focales latest `ok` son de 2026-07-28. No certifican el
+árbol actual ni Fase 4 completa. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Alcance
 
 Valida las 16 transiciones HOT/WARM/COLD/PERSISTENT, DELETE, TTL y orden de

@@ -6,6 +6,10 @@ description: "Casos de uso del SDK de UltraKV desde Rust: conexión, pools, moto
 Casos de uso del SDK de UltraKV desde Rust. El cliente es asíncrono (Tokio),
 usa el protocolo nativo v2 y expone pools acotados por motor.
 
+Estado al 2026-10-17: API implementada en el crate; release y certificación del
+árbol actual pendientes. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Conexión desde el entorno
 
 El constructor canónico lee la misma configuración que el servidor

@@ -3,6 +3,8 @@ title: UltraKV vs Dragonfly — PUT
 description: Sub-reporte de la operación PUT de la campaña UltraKV vs Dragonfly (8M claves, 256 B, pipeline 8).
 ---
 
+> **Disponibilidad de evidencia (auditoría 2026-10-17):** los directorios `reports/isolated_*` citados abajo no están presentes en este checkout. Las cifras quedan como resultados publicados, pero no fue posible contrastarlas aquí con sus reportes JSON/CSV originales.
+
 <details class="collapsible" open>
 <summary>Sinopsis</summary>
 

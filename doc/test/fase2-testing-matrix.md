@@ -1,5 +1,10 @@
 # Matriz de testing de Fase 2
 
+**Estado de código auditado 2026-10-17:** Bitcask y motores de disco están
+integrados; latest `ok` de 2026-07-27 contiene tests ignorados y no es evidencia
+vigente de cierre. Ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
+
 ## Alcance
 
 Esta matriz convierte `testing-observabilidad-backend-guia.md` en gates

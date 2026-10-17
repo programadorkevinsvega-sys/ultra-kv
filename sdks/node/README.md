@@ -1,9 +1,12 @@
 # @ultrakv/client
 
-SDK de Node.js para **UltraKV**, compatible con la API de Redis. El protocolo nativo v2
-es binario y se ejecuta en Rust: Node.js solo abre sockets TCP, serializa comandos y
-lee respuestas. Los cinco engines (hot, shared_nothing, warm, cold, persistent) siguen
-corriendo en el servidor Rust.
+SDK de Node.js para **UltraKV** con una API KV de estilo Redis. No implementa
+RESP y no es intercambiable con un servidor Redis. El protocolo nativo v2 es
+binario y se ejecuta en Rust mediante napi-rs. El wrapper ofrece SET/GET/DEL,
+EXISTS, PING y STATS. La configuración expone `direct`/`unified`, pero la
+paridad funcional, los builds multiplataforma y la publicación no se han
+certificado en esta auditoría. Estado: implementación parcial; ver
+`roadmap/auditoria_codigo_estado_fases_2026-10-17.md`.
 
 ## Requisitos
 
@@ -44,13 +47,15 @@ await client.detailedStats();                  // 32 contadores
 await client.close();
 ```
 
-Los valores se transfieren como `Buffer` binarios (sin copia entre Rust y Node);
-objetos y números se serializan con `JSON.stringify`.
+Los valores GET se devuelven como texto UTF-8. Objetos, números y también
+valores `Buffer` se serializan actualmente con `JSON.stringify`; el wrapper no
+preserva bytes binarios crudos en SET. No usar esta versión para valores
+binarios hasta corregirlo.
 
 ## API
 
-La superficie es **idéntica a la del SDK Rust** (`UltraKvClient`): solo existen
-los métodos que existen en Rust.
+La superficie es un subconjunto de operaciones del SDK Rust para un endpoint;
+no expone los cinco pools como propiedades independientes.
 
 | Método | Descripción |
 | --- | --- |
@@ -86,6 +91,9 @@ npm test             # vitest (requiere un servidor UltraKV corriendo)
 
 ## Notas
 
+- Aunque el tipo acepta `Buffer`, el wrapper actual aplica `JSON.stringify` a
+  cualquier valor que no sea `string`; por tanto Buffer no se transmite como
+  bytes crudos. No usarlo para payload binario hasta corregir el wrapper.
 - TTL en `u32` (máx. ~49.7 días); en Rust es `u64`.
 - Contadores en `number` (f64, precisión 2^53); en Rust/Go/Python son `u64`.
 - `NX`/`XX`/`KEEPTTL` aún no existen en el protocolo v2.
