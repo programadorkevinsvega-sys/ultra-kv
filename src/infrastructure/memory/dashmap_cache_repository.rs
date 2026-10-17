@@ -32,7 +32,7 @@ impl CacheValue {
         // publican ni protegen el ValueRecord, por lo que Relaxed es suficiente.
         let _ = self
             .access_count
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 Some(current.saturating_add(1))
             });
         self.last_access_ms.store(now_ms, Ordering::Relaxed);

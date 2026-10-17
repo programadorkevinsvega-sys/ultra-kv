@@ -1615,7 +1615,7 @@ impl WarmWriteSequencer {
         // ORDEN: este atomico solo asigna identidad monotona; no publica el comando.
         let sequence = self
             .next
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
             })
             .map_err(|_| KvError::Closed)?;

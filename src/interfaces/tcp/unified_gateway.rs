@@ -566,7 +566,7 @@ impl GatewayMetrics {
     fn dec_active(&self) {
         match self
             .active_connections
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 Some(value.saturating_sub(1))
             }) {
             Ok(previous) => debug_assert!(previous > 0),
