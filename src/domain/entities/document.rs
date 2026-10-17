@@ -66,7 +66,9 @@ impl Document {
             return Err(KvError::InvalidData("document id must not be empty"));
         }
         if self.collection.is_empty() {
-            return Err(KvError::InvalidData("document collection must not be empty"));
+            return Err(KvError::InvalidData(
+                "document collection must not be empty",
+            ));
         }
         if !self.data.is_object() {
             return Err(KvError::InvalidData("document data must be a JSON object"));
@@ -102,7 +104,6 @@ impl Document {
             .data
             .as_object_mut()
             .ok_or(KvError::InvalidData("document data is not an object"))?;
-
 
         for (k, v) in patch_obj {
             doc_obj.insert(k.clone(), v.clone());

@@ -17,8 +17,9 @@ cargo test --lib infrastructure::disk::direct_io::tests
 cargo test \
   --test fase4_1d_direct_io \
   --test allocation_hot_path
+# One scratch build target at a time bounds cargo-mutants temporary disk use.
 cargo mutants \
-  --jobs "$ULTRA_KV_VERIFY_MUTATION_JOBS" \
+  --jobs 1 \
   --jobserver-tasks "$ULTRA_KV_VERIFY_BUILD_JOBS" \
   --gitignore true \
   --baseline skip \

@@ -8,7 +8,6 @@ use crate::domain::ports::shard_router::ShardRouter;
 use crate::shared::engine_target::EngineTarget;
 use crate::shared::error::{KvError, KvResult};
 
-
 /// Payload containing a chunk of key-value records during live slot migration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotMigrationChunk {
@@ -101,7 +100,6 @@ impl SlotMigrationManager {
         Ok(())
     }
 
-
     /// Validates an incoming migration chunk payload.
     pub fn validate_chunk(&self, chunk: &SlotMigrationChunk) -> KvResult<()> {
         if !chunk.verify_checksum() {
@@ -111,7 +109,9 @@ impl SlotMigrationManager {
             });
         }
         if chunk.keys.len() != chunk.values.len() || chunk.keys.len() != chunk.ttls_ms.len() {
-            return Err(KvError::InvalidData("migration chunk field length mismatch"));
+            return Err(KvError::InvalidData(
+                "migration chunk field length mismatch",
+            ));
         }
         Ok(())
     }
@@ -126,10 +126,6 @@ mod tests {
     use crate::domain::entities::shard::{ShardMap, SlotState};
     use crate::domain::ports::shard_router::ShardRouter;
     use crate::infrastructure::cluster::shard_map_store::ShardMapStore;
-
-
-
-
 
     fn test_node(id: u128) -> NodeIdentity {
         NodeIdentity {

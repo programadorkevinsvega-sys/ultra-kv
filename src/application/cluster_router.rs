@@ -16,10 +16,7 @@ pub enum RouteDecision {
     /// The key belongs to a slot owned by this node. Execute locally.
     Local,
     /// The key belongs to a slot owned by a remote node.
-    Remote {
-        owner: NodeIdentity,
-        slot: u16,
-    },
+    Remote { owner: NodeIdentity, slot: u16 },
     /// The slot is being migrated. The caller must handle ASK semantics.
     Migrating {
         source: NodeIdentity,
@@ -42,10 +39,7 @@ pub struct ClusterRouter {
 impl ClusterRouter {
     /// Creates a new cluster router backed by the given shard router and
     /// membership implementations without an RPC client.
-    pub fn new(
-        router: Arc<dyn ShardRouter>,
-        membership: Arc<dyn ClusterMembership>,
-    ) -> Self {
+    pub fn new(router: Arc<dyn ShardRouter>, membership: Arc<dyn ClusterMembership>) -> Self {
         Self {
             router,
             membership,
@@ -77,28 +71,27 @@ impl ClusterRouter {
                 if self.router.is_local(slot) {
                     Ok(RouteDecision::Local)
                 } else {
-                    let owner = self
-                        .membership
-                        .node_by_id(&assignment.primary)
-                        .ok_or(KvError::ClusterNodeUnreachable {
+                    let owner = self.membership.node_by_id(&assignment.primary).ok_or(
+                        KvError::ClusterNodeUnreachable {
                             node_id: format!("{}", assignment.primary),
-                        })?;
+                        },
+                    )?;
                     Ok(RouteDecision::Remote { owner, slot })
                 }
             }
             SlotState::Migrating { from, to } => {
-                let source = self
-                    .membership
-                    .node_by_id(&from)
-                    .ok_or(KvError::ClusterNodeUnreachable {
-                        node_id: format!("{from}"),
-                    })?;
-                let destination = self
-                    .membership
-                    .node_by_id(&to)
-                    .ok_or(KvError::ClusterNodeUnreachable {
-                        node_id: format!("{to}"),
-                    })?;
+                let source =
+                    self.membership
+                        .node_by_id(&from)
+                        .ok_or(KvError::ClusterNodeUnreachable {
+                            node_id: format!("{from}"),
+                        })?;
+                let destination =
+                    self.membership
+                        .node_by_id(&to)
+                        .ok_or(KvError::ClusterNodeUnreachable {
+                            node_id: format!("{to}"),
+                        })?;
                 Ok(RouteDecision::Migrating {
                     source,
                     destination,
@@ -109,12 +102,11 @@ impl ClusterRouter {
                 if self.router.is_local(slot) {
                     Ok(RouteDecision::Local)
                 } else {
-                    let owner = self
-                        .membership
-                        .node_by_id(&from)
-                        .ok_or(KvError::ClusterNodeUnreachable {
+                    let owner = self.membership.node_by_id(&from).ok_or(
+                        KvError::ClusterNodeUnreachable {
                             node_id: format!("{from}"),
-                        })?;
+                        },
+                    )?;
                     Ok(RouteDecision::Remote { owner, slot })
                 }
             }
@@ -143,7 +135,9 @@ impl ClusterRouter {
                     })
                 }
             }
-            RouteDecision::Migrating { destination, slot, .. } => {
+            RouteDecision::Migrating {
+                destination, slot, ..
+            } => {
                 if let Some(ref rpc) = self.rpc_client {
                     rpc.execute_remote_get(&destination, target, key).await
                 } else {
@@ -179,7 +173,9 @@ impl ClusterRouter {
                     })
                 }
             }
-            RouteDecision::Migrating { destination, slot, .. } => {
+            RouteDecision::Migrating {
+                destination, slot, ..
+            } => {
                 if let Some(ref rpc) = self.rpc_client {
                     rpc.execute_remote_put(&destination, target, key, value, ttl_ms)
                         .await
@@ -209,7 +205,9 @@ impl ClusterRouter {
                     })
                 }
             }
-            RouteDecision::Migrating { destination, slot, .. } => {
+            RouteDecision::Migrating {
+                destination, slot, ..
+            } => {
                 if let Some(ref rpc) = self.rpc_client {
                     rpc.execute_remote_delete(&destination, target, key).await
                 } else {
@@ -287,7 +285,12 @@ mod tests {
 
         for key in [b"key1".as_slice(), b"user:123", b"session:abc"] {
             let decision = router.route_key(key).unwrap();
-            assert_eq!(decision, RouteDecision::Local, "key {:?} should be local", key);
+            assert_eq!(
+                decision,
+                RouteDecision::Local,
+                "key {:?} should be local",
+                key
+            );
         }
     }
 
@@ -298,7 +301,6 @@ mod tests {
         let store = Arc::new(ShardMapStore::new(local, map));
         let router = ClusterRouter::new(store.clone(), store);
         let mut engine = HotEngine::new(test_hot_engine_config()).expect("hot engine");
-
 
         router
             .execute_put(EngineTarget::Hot, b"k1", b"v1", None, &mut engine)

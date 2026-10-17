@@ -57,78 +57,52 @@ impl ClusterConfig {
             return Ok(Self::disabled());
         }
 
-        let data_path = env::var("ULTRA_KV_DATA_PATH")
-            .unwrap_or_else(|_not_present| "data".into());
+        let data_path = env::var("ULTRA_KV_DATA_PATH").unwrap_or_else(|_not_present| "data".into());
         let node_id_path = PathBuf::from(&data_path).join("cluster_node_id");
 
         let node_id = load_or_generate_node_id(&node_id_path)?;
 
-        let private_addr = parse_required_addr(
-            "ULTRA_KV_CLUSTER_PRIVATE_ADDR",
-            "0.0.0.0:7380",
-        )?;
+        let private_addr = parse_required_addr("ULTRA_KV_CLUSTER_PRIVATE_ADDR", "0.0.0.0:7380")?;
 
-        let client_addr = parse_required_addr(
-            "ULTRA_KV_CLUSTER_CLIENT_ADDR",
-            "0.0.0.0:6379",
-        )?;
+        let client_addr = parse_required_addr("ULTRA_KV_CLUSTER_CLIENT_ADDR", "0.0.0.0:6379")?;
 
         let seeds = parse_seed_list()?;
 
-        let region = env::var("ULTRA_KV_CLUSTER_REGION")
-            .unwrap_or_else(|_not_present| "default".into());
+        let region =
+            env::var("ULTRA_KV_CLUSTER_REGION").unwrap_or_else(|_not_present| "default".into());
         if region.is_empty() {
             return Err(KvError::InvalidConfig(
                 "ULTRA_KV_CLUSTER_REGION must not be empty",
             ));
         }
 
-        let zone = env::var("ULTRA_KV_CLUSTER_ZONE")
-            .unwrap_or_else(|_not_present| "default".into());
+        let zone =
+            env::var("ULTRA_KV_CLUSTER_ZONE").unwrap_or_else(|_not_present| "default".into());
         if zone.is_empty() {
             return Err(KvError::InvalidConfig(
                 "ULTRA_KV_CLUSTER_ZONE must not be empty",
             ));
         }
 
-        let capacity_weight = parse_u16_range(
-            "ULTRA_KV_CLUSTER_CAPACITY_WEIGHT",
-            100,
-            1,
-            1000,
-        )?;
+        let capacity_weight = parse_u16_range("ULTRA_KV_CLUSTER_CAPACITY_WEIGHT", 100, 1, 1000)?;
 
-        let heartbeat_interval_ms = parse_u64(
-            "ULTRA_KV_CLUSTER_HEARTBEAT_INTERVAL_MS",
-            1000,
-        )?;
+        let heartbeat_interval_ms = parse_u64("ULTRA_KV_CLUSTER_HEARTBEAT_INTERVAL_MS", 1000)?;
         if heartbeat_interval_ms == 0 {
             return Err(KvError::InvalidConfig(
                 "ULTRA_KV_CLUSTER_HEARTBEAT_INTERVAL_MS must be at least 1",
             ));
         }
 
-        let heartbeat_timeout_ms = parse_u64(
-            "ULTRA_KV_CLUSTER_HEARTBEAT_TIMEOUT_MS",
-            5000,
-        )?;
+        let heartbeat_timeout_ms = parse_u64("ULTRA_KV_CLUSTER_HEARTBEAT_TIMEOUT_MS", 5000)?;
         if heartbeat_timeout_ms <= heartbeat_interval_ms {
             return Err(KvError::InvalidConfig(
                 "ULTRA_KV_CLUSTER_HEARTBEAT_TIMEOUT_MS must exceed HEARTBEAT_INTERVAL_MS",
             ));
         }
 
-        let rpc_pool_size = parse_usize_range(
-            "ULTRA_KV_CLUSTER_RPC_POOL_SIZE",
-            4,
-            1,
-            128,
-        )?;
+        let rpc_pool_size = parse_usize_range("ULTRA_KV_CLUSTER_RPC_POOL_SIZE", 4, 1, 128)?;
 
-        let rpc_timeout_ms = parse_u64(
-            "ULTRA_KV_CLUSTER_RPC_TIMEOUT_MS",
-            2000,
-        )?;
+        let rpc_timeout_ms = parse_u64("ULTRA_KV_CLUSTER_RPC_TIMEOUT_MS", 2000)?;
         if rpc_timeout_ms == 0 {
             return Err(KvError::InvalidConfig(
                 "ULTRA_KV_CLUSTER_RPC_TIMEOUT_MS must be at least 1",
@@ -209,9 +183,7 @@ fn load_or_generate_node_id(path: &std::path::Path) -> KvResult<NodeId> {
                 ))
             })?;
             if raw == 0 {
-                return Err(KvError::InvalidConfig(
-                    "persisted node ID must not be zero",
-                ));
+                return Err(KvError::InvalidConfig("persisted node ID must not be zero"));
             }
             Ok(NodeId::from_raw(raw))
         }
@@ -230,7 +202,9 @@ fn load_or_generate_node_id(path: &std::path::Path) -> KvResult<NodeId> {
 fn parse_required_addr(key: &'static str, default: &str) -> KvResult<SocketAddr> {
     let value = env::var(key).unwrap_or_else(|_not_present| default.into());
     value.parse().map_err(|parse_error| {
-        KvError::Message(format!("{key} has invalid address '{value}': {parse_error}"))
+        KvError::Message(format!(
+            "{key} has invalid address '{value}': {parse_error}"
+        ))
     })
 }
 
@@ -255,12 +229,7 @@ fn parse_seed_list() -> KvResult<Vec<SocketAddr>> {
     Ok(seeds)
 }
 
-fn parse_u16_range(
-    key: &'static str,
-    default: u16,
-    min: u16,
-    max: u16,
-) -> KvResult<u16> {
+fn parse_u16_range(key: &'static str, default: u16, min: u16, max: u16) -> KvResult<u16> {
     let value = match env::var(key) {
         Ok(raw) => raw.trim().parse::<u16>().map_err(|parse_error| {
             KvError::Message(format!("{key} is not a valid u16: {parse_error}"))
@@ -284,12 +253,7 @@ fn parse_u64(key: &'static str, default: u64) -> KvResult<u64> {
     }
 }
 
-fn parse_usize_range(
-    key: &'static str,
-    default: usize,
-    min: usize,
-    max: usize,
-) -> KvResult<usize> {
+fn parse_usize_range(key: &'static str, default: usize, min: usize, max: usize) -> KvResult<usize> {
     let value = match env::var(key) {
         Ok(raw) => raw.trim().parse::<usize>().map_err(|parse_error| {
             KvError::Message(format!("{key} is not a valid usize: {parse_error}"))

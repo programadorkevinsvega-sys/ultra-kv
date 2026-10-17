@@ -23,10 +23,7 @@ pub fn encode_rpc_request(request: &ClusterRpcRequest) -> KvResult<Vec<u8>> {
             .map_err(|err| KvError::Message(format!("rpc encode heartbeat error: {err}")))?,
         ClusterRpcRequest::Get { key, .. } => key.clone(),
         ClusterRpcRequest::Put {
-            key,
-            value,
-            ttl_ms,
-            ..
+            key, value, ttl_ms, ..
         } => {
             let mut buf = Vec::with_capacity(2 + key.len() + 1 + 8 + value.len());
             let key_len = u16::try_from(key.len()).map_err(|_| {
@@ -83,8 +80,7 @@ pub fn decode_rpc_request(buf: &[u8]) -> KvResult<ClusterRpcRequest> {
     }
 
     let opcode_raw = buf[2];
-    let opcode = RpcOpcode::from_u8(opcode_raw)
-        .ok_or(KvError::Protocol("unknown RPC opcode"))?;
+    let opcode = RpcOpcode::from_u8(opcode_raw).ok_or(KvError::Protocol("unknown RPC opcode"))?;
 
     let target_raw = buf[3];
     let payload_len = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
@@ -113,16 +109,18 @@ pub fn decode_rpc_request(buf: &[u8]) -> KvResult<ClusterRpcRequest> {
             Ok(ClusterRpcRequest::Heartbeat { sender })
         }
         RpcOpcode::Get => {
-            let target = EngineTarget::from_u8(target_raw)
-                .ok_or(KvError::UnknownEngineTarget { target_id: target_raw })?;
+            let target = EngineTarget::from_u8(target_raw).ok_or(KvError::UnknownEngineTarget {
+                target_id: target_raw,
+            })?;
             Ok(ClusterRpcRequest::Get {
                 target,
                 key: payload.to_vec(),
             })
         }
         RpcOpcode::Put => {
-            let target = EngineTarget::from_u8(target_raw)
-                .ok_or(KvError::UnknownEngineTarget { target_id: target_raw })?;
+            let target = EngineTarget::from_u8(target_raw).ok_or(KvError::UnknownEngineTarget {
+                target_id: target_raw,
+            })?;
             if payload.len() < 3 {
                 return Err(KvError::Protocol("invalid PUT RPC payload: too short"));
             }
@@ -152,17 +150,17 @@ pub fn decode_rpc_request(buf: &[u8]) -> KvResult<ClusterRpcRequest> {
             })
         }
         RpcOpcode::Delete => {
-            let target = EngineTarget::from_u8(target_raw)
-                .ok_or(KvError::UnknownEngineTarget { target_id: target_raw })?;
+            let target = EngineTarget::from_u8(target_raw).ok_or(KvError::UnknownEngineTarget {
+                target_id: target_raw,
+            })?;
             Ok(ClusterRpcRequest::Delete {
                 target,
                 key: payload.to_vec(),
             })
         }
         RpcOpcode::ShardMapSync => {
-            let map: ShardMap = bincode::deserialize(payload).map_err(|err| {
-                KvError::Message(format!("invalid shard map payload: {err}"))
-            })?;
+            let map: ShardMap = bincode::deserialize(payload)
+                .map_err(|err| KvError::Message(format!("invalid shard map payload: {err}")))?;
             Ok(ClusterRpcRequest::ShardMapSync { map })
         }
     }

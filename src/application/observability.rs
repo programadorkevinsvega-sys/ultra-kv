@@ -629,6 +629,58 @@ mod tests {
     }
 
     #[test]
+    fn every_class_counter_and_transition_outcome_is_snapshotted() {
+        let metrics = PolicyObservability::new();
+        for class in STORAGE_CLASSES {
+            metrics.accepted(class, 11);
+            metrics.rejected(class);
+            metrics.queued(class);
+            metrics.persisted(class);
+            metrics.promoted(class);
+            metrics.demoted(class);
+            metrics.deleted(class);
+            metrics.expired(class);
+            metrics.durable_ack(class);
+        }
+        for source in STORAGE_CLASSES {
+            for target in STORAGE_CLASSES {
+                metrics.transition(source, target, 17, true);
+                metrics.transition(source, target, 19, false);
+            }
+        }
+
+        let snapshot = metrics.snapshot(7);
+        for class in STORAGE_CLASSES {
+            let counters = snapshot.class(class);
+            assert_eq!(counters.accepted, 1, "{class:?} accepted");
+            assert_eq!(counters.rejected, 1, "{class:?} rejected");
+            assert_eq!(counters.queued, 1, "{class:?} queued");
+            assert_eq!(
+                counters.persisted,
+                if class == StorageClass::Warm { 7 } else { 1 },
+                "{class:?} persisted"
+            );
+            assert_eq!(counters.promoted, 1, "{class:?} promoted");
+            assert_eq!(counters.demoted, 1, "{class:?} demoted");
+            assert_eq!(counters.deleted, 1, "{class:?} deleted");
+            assert_eq!(counters.expired, 1, "{class:?} expired");
+            assert_eq!(counters.durable_acks, 1, "{class:?} durable ACK");
+            assert_eq!(counters.ack_latency_ns.samples, 1, "{class:?} latency");
+        }
+        for source in STORAGE_CLASSES {
+            for target in STORAGE_CLASSES {
+                let transition = snapshot.transition(source, target);
+                assert_eq!(transition.completed, 1, "{source:?}->{target:?} completed");
+                assert_eq!(transition.failed, 1, "{source:?}->{target:?} failed");
+                assert_eq!(
+                    transition.latency_ns.samples, 2,
+                    "{source:?}->{target:?} latency"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn policy_latency_alerts_enforce_sample_guards_and_strict_thresholds() {
         let metrics = PolicyObservability::new();
         metrics.accepted(StorageClass::Hot, 100);

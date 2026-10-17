@@ -51,7 +51,6 @@ tracing-opentelemetry = "0.28.0"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt", "json"] }
 arc-swap = "1.7.1"
 rand = "0.8.5"
-rustls-pemfile = "2.2.0"
 smallvec = { version = "1.15.0", features = ["const_generics", "serde"] }
 wincode = { version = "0.6.0", features = ["bytes", "derive"] }
 
@@ -61,6 +60,10 @@ proptest = "1.9.0"
 rcgen = "0.13.2"
 tempfile = "3.23.0"
 tokio = { version = "1.48.0", features = ["test-util"] }
+
+[patch.crates-io]
+async-trait = { path = "vendor/async-trait" }
+parking_lot_core = { path = "vendor/parking_lot_core" }
 
 [[bench]]
 name = "engine_bench"

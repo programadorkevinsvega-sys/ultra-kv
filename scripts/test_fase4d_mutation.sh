@@ -16,8 +16,10 @@ command -v cargo-mutants >/dev/null 2>&1 || {
 cargo test --lib shared::metrics::tests
 cargo test --lib application::observability::tests
 cargo test --test fase4d_observability
+# Each parallel cargo-mutants worker owns a multi-GB scratch target directory.
+# Run one mutant worker at a time to keep the full phase gate within disk capacity.
 cargo mutants \
-  --jobs "$ULTRA_KV_VERIFY_MUTATION_JOBS" \
+  --jobs 1 \
   --jobserver-tasks "$ULTRA_KV_VERIFY_BUILD_JOBS" \
   --gitignore true \
   --baseline skip \

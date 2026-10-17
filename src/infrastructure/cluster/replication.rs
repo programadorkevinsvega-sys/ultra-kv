@@ -56,7 +56,6 @@ impl ReplicationManager {
     /// Generates the next monotonic replication sequence number.
     pub fn next_sequence(&self) -> u64 {
         self.sequence_counter.fetch_add(1, Ordering::SeqCst)
-
     }
 
     /// Returns the last applied replication sequence on this node.
@@ -126,12 +125,10 @@ impl ReplicationManager {
                                 .execute_remote_put(&replica_identity, target, &key, &val, ttl_ms)
                                 .await
                         }
-                        None => {
-                            rpc_client
-                                .execute_remote_delete(&replica_identity, target, &key)
-                                .await
-                                .map(|_| ())
-                        }
+                        None => rpc_client
+                            .execute_remote_delete(&replica_identity, target, &key)
+                            .await
+                            .map(|_| ()),
                     };
                     if result.is_ok() {
                         // Mark replica ACK locally
@@ -206,7 +203,6 @@ impl ReplicationManager {
             .map_err(|err| KvError::Message(err.to_string()))?;
         shard_map_store.update_shard_map(updated_map)?;
 
-
         Ok(new_primary)
     }
 }
@@ -277,7 +273,6 @@ mod tests {
         let new_primary = manager
             .promote_highest_replica(0, std::slice::from_ref(&node_b), store.as_ref())
             .unwrap();
-
 
         assert_eq!(new_primary, node_b.id);
         assert_eq!(store.owner_of_slot(0), node_b.id);

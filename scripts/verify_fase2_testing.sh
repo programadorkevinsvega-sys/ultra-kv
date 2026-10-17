@@ -34,8 +34,10 @@ run_step "[fase2-testing] durabilidad crash limites fallos concurrencia shutdown
   'cargo test --test fase2_storage_hardening -- --test-threads=1'
 run_step "[fase2-testing] propiedades integridad replay y restore drill" \
   'cargo test --test fase0_property_integrity && cargo test --test fase0_replay_recovery'
-run_step "[fase2-testing] Miri sobre Bitcask" \
-  "MIRIFLAGS='-Zmiri-disable-isolation' cargo +nightly miri test --lib infrastructure::disk::bitcask_disk_repository::tests"
+run_step "[fase2-testing] pruebas unitarias Bitcask con filesystem nativo" \
+  'cargo test --lib infrastructure::disk::bitcask_disk_repository::tests'
+run_step "[fase2-testing] Miri sobre Bitcask con fronteras de filesystem y Direct I/O modeladas" \
+  "printf '%s\\n' 'Miri modela fsync de directorio y /dev/full; el writer usa I/O posicional de archivos regulares en lugar de io_uring/O_DIRECT. El paso nativo previo ejecuta las mismas pruebas con las APIs del sistema.' && MIRIFLAGS='-Zmiri-disable-isolation' cargo +nightly miri test --lib infrastructure::disk::bitcask_disk_repository::tests"
 run_step "[fase2-testing] SAST dependencias licencias fuentes" \
   'cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo deny check advisories licenses bans sources'
 run_step "[fase2-testing] fuzz de replay compilable" \

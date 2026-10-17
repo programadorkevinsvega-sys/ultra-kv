@@ -12,9 +12,7 @@ use tokio::time::timeout;
 use super::rpc_codec::{decode_rpc_response, encode_rpc_request};
 
 use crate::domain::entities::node::NodeIdentity;
-use crate::domain::ports::cluster_rpc::{
-    ClusterRpcClient, ClusterRpcRequest, ClusterRpcResponse,
-};
+use crate::domain::ports::cluster_rpc::{ClusterRpcClient, ClusterRpcRequest, ClusterRpcResponse};
 use crate::shared::engine_target::EngineTarget;
 use crate::shared::error::{KvError, KvResult};
 
@@ -42,7 +40,6 @@ impl PooledRpcConnection {
         stream.set_nodelay(true)?;
         Ok(Self { stream })
     }
-
 
     async fn send_request(
         &mut self,
@@ -308,7 +305,9 @@ mod tests {
         assert!(result.is_err());
         let err_str = result.unwrap_err().to_string();
         assert!(
-            err_str.contains("unreachable") || err_str.contains("refused") || err_str.contains("timed out"),
+            err_str.contains("unreachable")
+                || err_str.contains("refused")
+                || err_str.contains("timed out"),
             "expected connection failure: {err_str}"
         );
     }

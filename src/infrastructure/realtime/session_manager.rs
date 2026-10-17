@@ -99,7 +99,10 @@ mod tests {
         assert_eq!(manager.active_session_count(), 1);
 
         manager.touch_heartbeat("sess-1", 3000).unwrap();
-        assert_eq!(manager.get_presence("sess-1").unwrap().last_heartbeat_ms, 3000);
+        assert_eq!(
+            manager.get_presence("sess-1").unwrap().last_heartbeat_ms,
+            3000
+        );
 
         // Sweep before timeout
         let evicted_none = manager.sweep_expired_sessions(4000);

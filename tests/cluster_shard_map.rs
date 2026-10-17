@@ -5,7 +5,6 @@ use ultra_kv::{
     NodeState, RouteDecision, ShardMap, ShardMapStore, ShardRouter, key_to_slot,
 };
 
-
 fn create_test_identity(id_raw: u128, port: u16) -> NodeIdentity {
     NodeIdentity {
         id: NodeId::from_raw(id_raw),

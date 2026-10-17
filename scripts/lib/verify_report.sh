@@ -10,7 +10,7 @@ REPORT_LOG_FILE=""
 REPORT_STARTED_UTC=""
 REPORT_STARTED_NS=""
 REPORT_STATUS="ok"
-REPORT_STEPS='[]'
+REPORT_STEPS_FILE=""
 REPORT_FINALIZED="0"
 
 report_init() {
@@ -28,13 +28,18 @@ report_init() {
   REPORT_STARTED_UTC="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
   REPORT_STARTED_NS="$(date +%s%N)"
   REPORT_STATUS="ok"
-  REPORT_STEPS='[]'
+  REPORT_STEPS_FILE="$REPORT_DIR/.$REPORT_ID.steps.json"
+  printf '[]\n' >"$REPORT_STEPS_FILE"
   REPORT_FINALIZED="0"
 }
 
 append_step_json() {
-  local step_json="$1"
-  REPORT_STEPS="$(jq -c --argjson step "$step_json" '. + [$step]' <<<"$REPORT_STEPS")"
+  local step_json_file="$1"
+  local updated_steps_file="${REPORT_STEPS_FILE}.tmp"
+
+  jq -c --slurpfile step "$step_json_file" '. + $step' \
+    "$REPORT_STEPS_FILE" >"$updated_steps_file"
+  mv "$updated_steps_file" "$REPORT_STEPS_FILE"
 }
 
 sum_test_metric() {
@@ -42,7 +47,7 @@ sum_test_metric() {
   local output="$2"
   local matches
 
-  matches="$(printf "%s" "$output" | rg -o "[0-9]+ ${metric_label}" || true)"
+  matches="$(printf "%s\n" "$output" | grep -oE "[0-9]+ ${metric_label}" || true)"
   if [[ -z "$matches" ]]; then
     echo 0
     return
@@ -76,7 +81,6 @@ run_step() {
 
   local output
   output="$(cat "$tmp_output")"
-  rm -f "$tmp_output"
 
   printf "%s\n" "$output"
   {
@@ -97,12 +101,12 @@ run_step() {
   tests_measured="$(sum_test_metric "measured" "$output")"
   tests_filtered="$(sum_test_metric "filtered out" "$output")"
 
-  local step_json
-  step_json="$(
-    jq -cn \
+  local step_json_file
+  step_json_file="$(mktemp "$REPORT_DIR/.step.XXXXXX")"
+  jq -cn \
       --arg step "$step_name" \
       --arg command "$command" \
-      --arg output "$output" \
+      --rawfile output "$tmp_output" \
       --arg status "$( [[ $step_exit -eq 0 ]] && echo "ok" || echo "failed" )" \
       --argjson exit_code "$step_exit" \
       --argjson duration_ms "$duration_ms" \
@@ -127,10 +131,10 @@ run_step() {
           tests_filtered_out: $tests_filtered_out
         },
         output: $output
-      }'
-  )"
+      }' >"$step_json_file"
 
-  append_step_json "$step_json"
+  append_step_json "$step_json_file"
+  rm -f "$step_json_file" "$tmp_output"
 
   if [[ $step_exit -ne 0 ]]; then
     REPORT_STATUS="failed"
@@ -167,11 +171,11 @@ report_finalize() {
   )"
 
   local total_tests_passed total_tests_failed total_tests_ignored total_tests_measured total_tests_filtered
-  total_tests_passed="$(jq '[.[] | .metrics.tests_passed] | add // 0' <<<"$REPORT_STEPS")"
-  total_tests_failed="$(jq '[.[] | .metrics.tests_failed] | add // 0' <<<"$REPORT_STEPS")"
-  total_tests_ignored="$(jq '[.[] | .metrics.tests_ignored] | add // 0' <<<"$REPORT_STEPS")"
-  total_tests_measured="$(jq '[.[] | .metrics.tests_measured] | add // 0' <<<"$REPORT_STEPS")"
-  total_tests_filtered="$(jq '[.[] | .metrics.tests_filtered_out] | add // 0' <<<"$REPORT_STEPS")"
+  total_tests_passed="$(jq '[.[] | .metrics.tests_passed] | add // 0' "$REPORT_STEPS_FILE")"
+  total_tests_failed="$(jq '[.[] | .metrics.tests_failed] | add // 0' "$REPORT_STEPS_FILE")"
+  total_tests_ignored="$(jq '[.[] | .metrics.tests_ignored] | add // 0' "$REPORT_STEPS_FILE")"
+  total_tests_measured="$(jq '[.[] | .metrics.tests_measured] | add // 0' "$REPORT_STEPS_FILE")"
+  total_tests_filtered="$(jq '[.[] | .metrics.tests_filtered_out] | add // 0' "$REPORT_STEPS_FILE")"
 
   jq -n \
     --arg phase "$PHASE_NAME" \
@@ -192,7 +196,7 @@ report_finalize() {
     --argjson tests_ignored "$total_tests_ignored" \
     --argjson tests_measured "$total_tests_measured" \
     --argjson tests_filtered_out "$total_tests_filtered" \
-    --argjson steps "$REPORT_STEPS" \
+    --slurpfile steps "$REPORT_STEPS_FILE" \
     '{
       phase: $phase,
       report_id: $report_id,
@@ -216,10 +220,11 @@ report_finalize() {
         tests_filtered_out: $tests_filtered_out
       },
       log_file: $log_file,
-      steps: $steps
+      steps: $steps[0]
     }' >"$REPORT_FILE"
 
   cp "$REPORT_FILE" "$LATEST_REPORT_LINK"
+  rm -f "$REPORT_STEPS_FILE"
 
   echo "[${PHASE_NAME}] reporte JSON: $REPORT_FILE"
   echo "[${PHASE_NAME}] reporte JSON latest: $LATEST_REPORT_LINK"

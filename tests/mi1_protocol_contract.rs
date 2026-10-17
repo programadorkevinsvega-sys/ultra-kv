@@ -162,11 +162,10 @@ async fn targeted_client_executes_the_complete_contract_on_one_v2_connection()
                 | V2Opcode::ClusterShardMapSync
                 | V2Opcode::ClusterJoin
                 | V2Opcode::ClusterHeartbeat => {
-                    panic!("gateway control and cluster opcodes are not part of the direct SDK contract")
+                    panic!(
+                        "gateway control and cluster opcodes are not part of the direct SDK contract"
+                    )
                 }
-
-
-
             }
             stream
                 .write_all(&response_frame)

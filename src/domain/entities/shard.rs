@@ -122,11 +122,7 @@ impl ShardMap {
     /// Reassigns a slot to a new primary. Increments the map version.
     ///
     /// Returns an error if the slot index is out of range.
-    pub fn reassign_slot(
-        &mut self,
-        slot: u16,
-        new_primary: NodeId,
-    ) -> Result<(), &'static str> {
+    pub fn reassign_slot(&mut self, slot: u16, new_primary: NodeId) -> Result<(), &'static str> {
         let entry = self
             .slots
             .get_mut(slot as usize)
@@ -276,10 +272,7 @@ mod tests {
         map.begin_migration(42, from, to).unwrap();
         assert_eq!(map.version(), 2);
         assert!(!map.is_fully_stable());
-        assert_eq!(
-            map.assignment(42).state,
-            SlotState::Migrating { from, to }
-        );
+        assert_eq!(map.assignment(42).state, SlotState::Migrating { from, to });
 
         // Complete migration
         map.complete_migration(42, to).unwrap();
@@ -325,15 +318,14 @@ mod tests {
     #[test]
     fn slot_state_is_stable_predicate() {
         assert!(SlotState::Stable.is_stable());
-        assert!(!SlotState::Migrating {
-            from: test_node(1),
-            to: test_node(2),
-        }
-        .is_stable());
-        assert!(!SlotState::Importing {
-            from: test_node(1),
-        }
-        .is_stable());
+        assert!(
+            !SlotState::Migrating {
+                from: test_node(1),
+                to: test_node(2),
+            }
+            .is_stable()
+        );
+        assert!(!SlotState::Importing { from: test_node(1) }.is_stable());
     }
 
     #[test]

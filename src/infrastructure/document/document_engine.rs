@@ -61,10 +61,11 @@ impl DocumentEngine {
         now_ms: u64,
     ) -> KvResult<Document> {
         let key = format!("doc:{collection}:{id}").into_bytes();
-        let mut entry = self
-            .storage
-            .get_mut(&key)
-            .ok_or_else(|| KvError::Message(format!("document {id} not found in collection {collection}")))?;
+        let mut entry = self.storage.get_mut(&key).ok_or_else(|| {
+            KvError::Message(format!(
+                "document {id} not found in collection {collection}"
+            ))
+        })?;
 
         let old_doc = entry.value().clone();
         let mut updated_doc = old_doc.clone();
@@ -82,11 +83,13 @@ impl DocumentEngine {
     pub fn delete(&self, collection: &str, id: &str) -> KvResult<bool> {
         let key = format!("doc:{collection}:{id}").into_bytes();
         if let Some((_, doc)) = self.storage.remove(&key) {
-            self.collections.entry(collection.to_string()).and_modify(|c| {
-                if *c > 0 {
-                    *c -= 1;
-                }
-            });
+            self.collections
+                .entry(collection.to_string())
+                .and_modify(|c| {
+                    if *c > 0 {
+                        *c -= 1;
+                    }
+                });
             self.index_registry.on_document_deleted(&doc);
             Ok(true)
         } else {
@@ -153,7 +156,6 @@ impl DocumentEngine {
                 }
             });
         }
-
 
         let paginated = results
             .into_iter()

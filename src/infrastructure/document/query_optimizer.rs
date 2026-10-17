@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use crate::domain::entities::document::{DocumentQuery, QueryOperator};
 use crate::infrastructure::document::index_engine::{IndexRegistry, IndexType};
 
-
 /// Execution plan selected by the Query Optimizer.
 pub enum ExecutionPlan {
     /// Optimized scan using secondary index candidate matching IDs.

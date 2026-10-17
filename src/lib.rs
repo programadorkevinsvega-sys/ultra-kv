@@ -33,6 +33,7 @@ pub use application::warm_pipeline::{
 };
 pub use bootstrap::cluster_config::ClusterConfig;
 pub use bootstrap::config::{HotServerConfig, RuntimeEngine, ServerConfig};
+pub use domain::entities::memory_fabric::{GlobalKeySpace, HotKeyReadEntry};
 pub use domain::entities::node::{NodeId, NodeIdentity, NodeState};
 pub use domain::entities::policy::{
     Acknowledgement, DeletePolicy, EvictionPolicy, PromotionPolicy, StoragePolicyDecision,
@@ -44,7 +45,6 @@ pub use domain::entities::warm_write::{
     WarmAdmission, WarmAdmissionStage, WarmPipelineHealth, WarmWriteCommand, WarmWriteOperation,
     WarmWriteResult, WarmWriteSequence,
 };
-pub use domain::entities::memory_fabric::{GlobalKeySpace, HotKeyReadEntry};
 pub use domain::ports::cluster_membership::ClusterMembership;
 pub use domain::ports::cluster_rpc::{
     ClusterRpcClient, ClusterRpcRequest, ClusterRpcResponse, RpcOpcode,
@@ -69,7 +69,6 @@ pub use domain::entities::document::{
 pub use infrastructure::document::document_engine::DocumentEngine;
 pub use infrastructure::document::index_engine::{IndexRegistry, IndexType, SecondaryIndex};
 pub use infrastructure::document::query_optimizer::{ExecutionPlan, QueryOptimizer};
-
 
 pub use domain::entities::realtime::{
     RealtimeEvent, RealtimeOpcode, SessionPresence, SessionState, SubscriptionTarget,

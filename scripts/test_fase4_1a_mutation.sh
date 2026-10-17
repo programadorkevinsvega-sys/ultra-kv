@@ -14,8 +14,9 @@ command -v cargo-mutants >/dev/null 2>&1 || {
 }
 
 cargo test --test fase4_1a_warm_contract
+# One scratch build target at a time bounds cargo-mutants temporary disk use.
 cargo mutants \
-  --jobs "$ULTRA_KV_VERIFY_MUTATION_JOBS" \
+  --jobs 1 \
   --jobserver-tasks "$ULTRA_KV_VERIFY_BUILD_JOBS" \
   --gitignore true \
   --baseline skip \
@@ -28,7 +29,7 @@ cargo mutants \
 
 cargo test --lib sequencer_reports_exhaustion_without_wrapping
 cargo mutants \
-  --jobs "$ULTRA_KV_VERIFY_MUTATION_JOBS" \
+  --jobs 1 \
   --jobserver-tasks "$ULTRA_KV_VERIFY_BUILD_JOBS" \
   --gitignore true \
   --baseline skip \

@@ -4,7 +4,6 @@ use tokio::sync::mpsc;
 use crate::domain::entities::realtime::{RealtimeEvent, SubscriptionTarget};
 use crate::shared::error::KvResult;
 
-
 struct RegisteredSubscription {
     session_id: String,
     target: SubscriptionTarget,
@@ -68,7 +67,10 @@ impl SubscriptionEngine {
     pub fn process_event(&self, event: &RealtimeEvent) -> Vec<String> {
         let mut slow_sessions = Vec::new();
 
-        if let Some(sub_list) = self.subscriptions_by_collection.get(event.collection.as_str()) {
+        if let Some(sub_list) = self
+            .subscriptions_by_collection
+            .get(event.collection.as_str())
+        {
             for sub in sub_list.iter() {
                 if sub.target.matches(event) {
                     match sub.sender.try_send(event.clone()) {

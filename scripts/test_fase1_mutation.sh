@@ -9,7 +9,9 @@ command -v cargo-mutants >/dev/null 2>&1 || {
   exit 2
 }
 
+# One scratch build target at a time bounds cargo-mutants temporary disk use.
 cargo mutants \
+  --jobs 1 \
   --file src/application/use_cases/kv_use_case.rs \
   --file src/interfaces/tcp/server.rs \
   --re 'KvLimits::validate|TcpServerConfig::validate' \

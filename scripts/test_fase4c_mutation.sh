@@ -18,8 +18,10 @@ cargo test \
   --test fase4c_key_serialization \
   --test fase4c_stateful \
   --test fase4_1c_shutdown_recovery
+# Each parallel cargo-mutants worker owns a multi-GB scratch target directory.
+# Run one mutant worker at a time to keep the full phase gate within disk capacity.
 cargo mutants \
-  --jobs "$ULTRA_KV_VERIFY_MUTATION_JOBS" \
+  --jobs 1 \
   --jobserver-tasks "$ULTRA_KV_VERIFY_BUILD_JOBS" \
   --gitignore true \
   --baseline skip \

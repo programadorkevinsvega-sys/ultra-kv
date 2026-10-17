@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::pki_types::pem::{Error as PemError, PemObject};
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -1166,7 +1167,7 @@ fn load_gateway_tls_certs(path: &Path) -> KvResult<Vec<CertificateDer<'static>>>
         ))
     })?;
     let mut reader = BufReader::new(file);
-    let certs = rustls_pemfile::certs(&mut reader)
+    let certs = CertificateDer::pem_reader_iter(&mut reader)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| {
             KvError::Message(format!(
@@ -1188,16 +1189,17 @@ fn load_gateway_tls_key(path: &Path) -> KvResult<PrivateKeyDer<'static>> {
         KvError::Message(format!("open gateway TLS key {}: {error}", path.display()))
     })?;
     let mut reader = BufReader::new(file);
-    rustls_pemfile::private_key(&mut reader)
-        .map_err(|error| {
-            KvError::Message(format!("read gateway TLS key {}: {error}", path.display()))
-        })?
-        .ok_or_else(|| {
-            KvError::Message(format!(
-                "gateway TLS key {} contains no private key",
-                path.display()
-            ))
-        })
+    match PrivateKeyDer::from_pem_reader(&mut reader) {
+        Ok(key) => Ok(key),
+        Err(PemError::NoItemsFound) => Err(KvError::Message(format!(
+            "gateway TLS key {} contains no private key",
+            path.display()
+        ))),
+        Err(error) => Err(KvError::Message(format!(
+            "read gateway TLS key {}: {error}",
+            path.display()
+        ))),
+    }
 }
 
 struct GatewayConnectionContext {

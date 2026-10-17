@@ -36,7 +36,12 @@ impl EngineProvider for TestEngineProvider {
         if target == EngineTarget::Hot {
             let mut engine = self.hot_engine.clone();
             engine
-                .set(key, value, ttl_ms, ultra_kv::domain::entities::storage::StorageClass::Hot)
+                .set(
+                    key,
+                    value,
+                    ttl_ms,
+                    ultra_kv::domain::entities::storage::StorageClass::Hot,
+                )
                 .await
         } else {
             Err(KvError::Message("unsupported engine target".into()))
@@ -134,7 +139,8 @@ async fn multi_node_cluster_rpc_forwarding_and_routing() {
 
     // Shared RPC pool
     let rpc_pool = Arc::new(RpcConnectionPool::new(4, 2000));
-    let router_a = ClusterRouter::with_rpc_client(store_a.clone(), store_a.clone(), rpc_pool.clone());
+    let router_a =
+        ClusterRouter::with_rpc_client(store_a.clone(), store_a.clone(), rpc_pool.clone());
 
     // Find keys that map to Node A and Node B
     let mut local_key = Vec::new();
@@ -158,7 +164,13 @@ async fn multi_node_cluster_rpc_forwarding_and_routing() {
 
     // 1. Local operation on Node A
     router_a
-        .execute_put(EngineTarget::Hot, &local_key, b"local-val", None, &mut hot_engine_a)
+        .execute_put(
+            EngineTarget::Hot,
+            &local_key,
+            b"local-val",
+            None,
+            &mut hot_engine_a,
+        )
         .await
         .unwrap();
 
@@ -175,7 +187,13 @@ async fn multi_node_cluster_rpc_forwarding_and_routing() {
 
     // 2. Remote operation from Node A -> Node B
     router_a
-        .execute_put(EngineTarget::Hot, &remote_key, b"remote-val", None, &mut hot_engine_a)
+        .execute_put(
+            EngineTarget::Hot,
+            &remote_key,
+            b"remote-val",
+            None,
+            &mut hot_engine_a,
+        )
         .await
         .unwrap();
 
@@ -230,9 +248,6 @@ async fn rpc_forwarding_fails_when_target_node_is_down() {
     let router_a = ClusterRouter::with_rpc_client(store_a.clone(), store_a.clone(), rpc_pool);
     let mut hot_engine_a = HotEngine::new(test_hot_engine_config()).expect("valid hot engine");
 
-
-
-
     // Find remote key
     let mut remote_key = Vec::new();
     for i in 0_u32..500 {
@@ -251,7 +266,9 @@ async fn rpc_forwarding_fails_when_target_node_is_down() {
     assert!(result.is_err());
     let err_msg = result.unwrap_err().to_string();
     assert!(
-        err_msg.contains("unreachable") || err_msg.contains("refused") || err_msg.contains("timed out"),
+        err_msg.contains("unreachable")
+            || err_msg.contains("refused")
+            || err_msg.contains("timed out"),
         "expected unreachable error: {err_msg}"
     );
 }

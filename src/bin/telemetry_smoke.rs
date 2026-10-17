@@ -235,11 +235,6 @@ mod tests {
             V2Opcode::Stats if payload.is_empty() => Ok(ScriptRequest::Stats),
             V2Opcode::Del => Ok(ScriptRequest::Del(payload)),
             _ => Ok(ScriptRequest::Unsupported),
-
-
-
-
-
         }
     }
 

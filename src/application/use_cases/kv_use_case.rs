@@ -1341,7 +1341,7 @@ impl KvUseCase {
     }
 
     fn key_operation_partition(&self, key: &[u8]) -> usize {
-        stable_warm_partition(key, KEY_OPERATION_PARTITIONS).map_or(0, |partition| partition)
+        stable_warm_partition(key, KEY_OPERATION_PARTITIONS).unwrap_or(0)
     }
 
     #[tracing::instrument(

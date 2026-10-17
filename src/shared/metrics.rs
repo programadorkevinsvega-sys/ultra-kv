@@ -104,7 +104,7 @@ fn percentile(counts: &[u64], samples: u64, basis_points: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     #![cfg_attr(coverage_nightly, coverage(off))]
-    use super::{AtomicHistogram, bucket_index, bucket_upper_bound, percentile};
+    use super::{AtomicHistogram, SUB_BUCKETS, bucket_index, bucket_upper_bound, percentile};
 
     #[test]
     fn bucket_mapping_matches_exact_logarithmic_boundaries() {
@@ -134,6 +134,30 @@ mod tests {
             assert!(index >= previous);
             assert!(bucket_upper_bound(index) >= value);
             previous = index;
+        }
+    }
+
+    #[test]
+    fn every_nonempty_bucket_maps_both_inclusive_boundaries_exactly() {
+        for exponent in 0..u64::BITS {
+            let base = 1_u128 << exponent;
+            for sub_bucket in 0..SUB_BUCKETS {
+                let lower = base + (base * sub_bucket as u128).div_ceil(SUB_BUCKETS as u128);
+                let upper_exclusive =
+                    base + (base * (sub_bucket + 1) as u128).div_ceil(SUB_BUCKETS as u128);
+                let index = 1 + exponent as usize * SUB_BUCKETS + sub_bucket;
+                let expected_upper =
+                    upper_exclusive.saturating_sub(1).min(u128::from(u64::MAX)) as u64;
+
+                assert_eq!(bucket_upper_bound(index), expected_upper);
+                if lower < upper_exclusive {
+                    let first = lower as u64;
+                    let last = (upper_exclusive - 1).min(u128::from(u64::MAX)) as u64;
+                    assert_eq!(bucket_index(first), index, "lower boundary {first}");
+                    assert_eq!(bucket_index(last), index, "upper boundary {last}");
+                    assert_eq!(bucket_upper_bound(bucket_index(first)), last);
+                }
+            }
         }
     }
 

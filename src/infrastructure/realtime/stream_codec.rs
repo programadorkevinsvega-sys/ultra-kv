@@ -27,14 +27,9 @@ pub enum RealtimeFrame {
         last_sequence: u64,
     },
     /// Server pushes a real-time event to the client.
-    EventPush {
-        event: RealtimeEvent,
-    },
+    EventPush { event: RealtimeEvent },
     /// Server returns an error (e.g. backpressure, authorization failure).
-    Error {
-        code: u16,
-        message: String,
-    },
+    Error { code: u16, message: String },
 }
 
 /// Encodes a RealtimeFrame into binary bytes.
@@ -49,7 +44,6 @@ pub fn decode_realtime_frame(bytes: &[u8]) -> KvResult<RealtimeFrame> {
     }
     bincode::deserialize(bytes).map_err(|err| KvError::Message(err.to_string()))
 }
-
 
 #[cfg(test)]
 mod tests {

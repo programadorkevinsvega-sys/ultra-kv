@@ -5,7 +5,6 @@ use ultra_kv::{
     SubscriptionTarget, decode_realtime_frame, encode_realtime_frame,
 };
 
-
 fn create_event(sequence: u64, doc_id: &[u8], payload: &[u8]) -> RealtimeEvent {
     RealtimeEvent {
         sequence,
@@ -89,7 +88,10 @@ async fn realtime_subscriptions_document_collection_and_query_matching() {
 
     assert_eq!(rx2.recv().await.unwrap().document_id, b"usr-200");
     assert!(rx1.try_recv().is_err(), "Session 1 must not match usr-200");
-    assert!(rx3.try_recv().is_err(), "Session 3 must not match role=guest");
+    assert!(
+        rx3.try_recv().is_err(),
+        "Session 3 must not match role=guest"
+    );
 }
 
 #[tokio::test]

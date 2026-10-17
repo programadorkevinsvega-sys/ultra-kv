@@ -100,7 +100,9 @@ impl SubscriptionTarget {
                 if filter_key == "document_id" {
                     &event.document_id == filter_value
                 } else if let Some(ref payload) = event.payload {
-                    payload.windows(filter_value.len()).any(|w| w == filter_value.as_slice())
+                    payload
+                        .windows(filter_value.len())
+                        .any(|w| w == filter_value.as_slice())
                 } else {
                     false
                 }

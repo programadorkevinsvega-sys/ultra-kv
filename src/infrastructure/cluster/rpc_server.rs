@@ -7,9 +7,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use super::rpc_codec::{
-    decode_rpc_request, encode_rpc_response, RPC_HEADER_LEN, RPC_MAX_PAYLOAD,
-};
+use super::rpc_codec::{RPC_HEADER_LEN, RPC_MAX_PAYLOAD, decode_rpc_request, encode_rpc_response};
 use crate::domain::ports::cluster_membership::ClusterMembership;
 use crate::domain::ports::cluster_rpc::{ClusterRpcRequest, ClusterRpcResponse};
 use crate::domain::ports::shard_router::ShardRouter;
@@ -73,7 +71,10 @@ impl ClusterRpcServer {
     /// Runs the inter-node RPC TCP listener until a shutdown signal is received.
     pub async fn run(&self, mut shutdown_rx: watch::Receiver<bool>) -> KvResult<()> {
         let listener = TcpListener::bind(self.bind_addr).await?;
-        info!("Cluster RPC server listening on VPC endpoint {}", self.bind_addr);
+        info!(
+            "Cluster RPC server listening on VPC endpoint {}",
+            self.bind_addr
+        );
 
         loop {
             tokio::select! {
@@ -151,9 +152,7 @@ impl ClusterRpcServer {
             full_frame[..RPC_HEADER_LEN].copy_from_slice(&header_buf);
 
             if payload_len > 0 {
-                stream
-                    .read_exact(&mut full_frame[RPC_HEADER_LEN..])
-                    .await?;
+                stream.read_exact(&mut full_frame[RPC_HEADER_LEN..]).await?;
             }
 
             let request = match decode_rpc_request(&full_frame) {
@@ -168,7 +167,8 @@ impl ClusterRpcServer {
                 }
             };
 
-            let response = Self::process_request(request, &membership, &shard_router, &provider).await;
+            let response =
+                Self::process_request(request, &membership, &shard_router, &provider).await;
             let encoded_resp = encode_rpc_response(&response)?;
             stream.write_all(&encoded_resp).await?;
             stream.flush().await?;
@@ -210,24 +210,20 @@ impl ClusterRpcServer {
                 key,
                 value,
                 ttl_ms,
-            } => {
-                match provider.execute_put(target, &key, &value, ttl_ms).await {
-                    Ok(()) => ClusterRpcResponse::OkSuccess,
-                    Err(err) => ClusterRpcResponse::ErrMessage(err.to_string()),
-                }
-            }
+            } => match provider.execute_put(target, &key, &value, ttl_ms).await {
+                Ok(()) => ClusterRpcResponse::OkSuccess,
+                Err(err) => ClusterRpcResponse::ErrMessage(err.to_string()),
+            },
             ClusterRpcRequest::Delete { target, key } => {
                 match provider.execute_delete(target, &key).await {
                     Ok(deleted) => ClusterRpcResponse::OkDeleted(deleted),
                     Err(err) => ClusterRpcResponse::ErrMessage(err.to_string()),
                 }
             }
-            ClusterRpcRequest::ShardMapSync { map } => {
-                match shard_router.update_shard_map(map) {
-                    Ok(()) => ClusterRpcResponse::OkSuccess,
-                    Err(err) => ClusterRpcResponse::ErrMessage(err.to_string()),
-                }
-            }
+            ClusterRpcRequest::ShardMapSync { map } => match shard_router.update_shard_map(map) {
+                Ok(()) => ClusterRpcResponse::OkSuccess,
+                Err(err) => ClusterRpcResponse::ErrMessage(err.to_string()),
+            },
         }
     }
 }
@@ -289,7 +285,12 @@ mod tests {
             if target == EngineTarget::Hot {
                 let mut engine = self.hot_engine.as_ref().clone();
                 engine
-                    .set(key, value, ttl_ms, crate::domain::entities::storage::StorageClass::Hot)
+                    .set(
+                        key,
+                        value,
+                        ttl_ms,
+                        crate::domain::entities::storage::StorageClass::Hot,
+                    )
                     .await
             } else {
                 Err(KvError::Message("unsupported engine target".into()))
@@ -339,7 +340,8 @@ mod tests {
 
         let provider = Arc::new(MapEngineProvider { hot_engine });
 
-        let server = ClusterRpcServer::new(identity.rpc_addr, store.clone(), store.clone(), provider);
+        let server =
+            ClusterRpcServer::new(identity.rpc_addr, store.clone(), store.clone(), provider);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let server_task = tokio::spawn(async move {

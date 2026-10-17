@@ -1106,7 +1106,9 @@ async fn validate_external_redis_aof(endpoint: &str) -> Result<()> {
 
 fn redis_config_value<'a>(response: &'a [String], key: &str) -> Result<&'a str> {
     response
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .find_map(|pair| (pair[0] == key).then_some(pair[1].as_str()))
         .with_context(|| format!("Redis CONFIG GET {key} returned no value"))
 }

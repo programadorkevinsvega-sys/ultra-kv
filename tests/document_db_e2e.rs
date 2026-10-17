@@ -33,7 +33,12 @@ fn document_db_crud_and_partial_set_update() {
 
     // Apply partial update
     let updated = service
-        .update_document("users", "u-100", &json!({ "age": 31, "city": "Madrid" }), 2000)
+        .update_document(
+            "users",
+            "u-100",
+            &json!({ "age": 31, "city": "Madrid" }),
+            2000,
+        )
         .unwrap();
 
     assert_eq!(updated.version, 2);
@@ -83,8 +88,8 @@ fn document_db_hash_and_btree_indexed_queries() {
     assert_eq!(active_docs.len(), 2);
 
     // 2. BTree index query ($gt)
-    let btree_query = DocumentQuery::new("users".into())
-        .with_filter("age".into(), QueryOperator::Gt(json!(30)));
+    let btree_query =
+        DocumentQuery::new("users".into()).with_filter("age".into(), QueryOperator::Gt(json!(30)));
 
     let btree_plan = QueryOptimizer::select_plan(&btree_query, service.index_registry());
     match btree_plan {

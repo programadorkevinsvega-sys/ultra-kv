@@ -8,7 +8,6 @@ use serde_json::Value;
 use crate::domain::entities::document::Document;
 use crate::shared::error::KvResult;
 
-
 /// Type of secondary index structure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IndexType {
@@ -123,7 +122,9 @@ impl SecondaryIndex {
         let mut result = HashSet::new();
         let btree = self.btree_map.read().unwrap();
 
-        for (_k, doc_ids) in btree.range((std::ops::Bound::Excluded(&key), std::ops::Bound::Unbounded)) {
+        for (_k, doc_ids) in
+            btree.range((std::ops::Bound::Excluded(&key), std::ops::Bound::Unbounded))
+        {
             result.extend(doc_ids.clone());
         }
 
@@ -136,7 +137,9 @@ impl SecondaryIndex {
         let mut result = HashSet::new();
         let btree = self.btree_map.read().unwrap();
 
-        for (_k, doc_ids) in btree.range((std::ops::Bound::Unbounded, std::ops::Bound::Excluded(&key))) {
+        for (_k, doc_ids) in
+            btree.range((std::ops::Bound::Unbounded, std::ops::Bound::Excluded(&key)))
+        {
             result.extend(doc_ids.clone());
         }
 
@@ -228,7 +231,6 @@ impl IndexRegistry {
             }
         }
     }
-
 }
 
 impl Default for IndexRegistry {

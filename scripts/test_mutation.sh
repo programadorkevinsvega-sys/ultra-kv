@@ -9,7 +9,9 @@ command -v cargo-mutants >/dev/null 2>&1 || {
   exit 2
 }
 
+# One scratch build target at a time bounds cargo-mutants temporary disk use.
 cargo mutants \
+  --jobs 1 \
   --file src/domain/entities/record.rs \
   --file src/domain/entities/storage.rs \
   --file src/domain/services/default_storage_policy.rs \

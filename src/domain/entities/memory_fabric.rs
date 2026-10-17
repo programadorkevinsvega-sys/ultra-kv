@@ -75,7 +75,6 @@ impl GlobalKeySpace {
             .map(|entry| entry.value.clone())
     }
 
-
     /// Invalidates a cached hot key read value on write or delete.
     pub fn invalidate_hot_read(&self, key: &[u8]) {
         self.hot_key_cache.remove(key);

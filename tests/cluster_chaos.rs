@@ -6,8 +6,6 @@ use ultra_kv::{
     SlotMigrationManager,
 };
 
-
-
 fn test_identity(id_raw: u128, port: u16) -> NodeIdentity {
     NodeIdentity {
         id: NodeId::from_raw(id_raw),
@@ -33,14 +31,18 @@ async fn primary_crash_triggers_replica_promotion() {
     let repl_manager_b = ReplicationManager::new(node_b.id, None);
 
     // Primary Node A crashes (marked Down)
-    store_b.update_node_state(&node_a.id, NodeState::Down).unwrap();
-    assert_eq!(store_b.node_by_id(&node_a.id).unwrap().state, NodeState::Down);
+    store_b
+        .update_node_state(&node_a.id, NodeState::Down)
+        .unwrap();
+    assert_eq!(
+        store_b.node_by_id(&node_a.id).unwrap().state,
+        NodeState::Down
+    );
 
     // Promote Node B to primary for slot 0
     let promoted_primary = repl_manager_b
         .promote_highest_replica(0, std::slice::from_ref(&node_b), store_b.as_ref())
         .expect("promotion succeeds");
-
 
     assert_eq!(promoted_primary, node_b.id);
     assert_eq!(store_b.owner_of_slot(0), node_b.id);
@@ -58,7 +60,9 @@ async fn online_slot_migration_and_checksum_verification() {
     let migration_mgr = SlotMigrationManager::new(store.clone());
 
     // Begin slot migration
-    migration_mgr.begin_migration(100, node_a.id, node_b.id).unwrap();
+    migration_mgr
+        .begin_migration(100, node_a.id, node_b.id)
+        .unwrap();
     assert_eq!(store.shard_map_version(), 2);
 
     // Prepare migration chunk

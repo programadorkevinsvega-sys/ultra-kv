@@ -178,17 +178,11 @@ mod tests {
 
         let mut empty_region = valid.clone();
         empty_region.region = String::new();
-        assert_eq!(
-            empty_region.validate(),
-            Err("region must not be empty")
-        );
+        assert_eq!(empty_region.validate(), Err("region must not be empty"));
 
         let mut empty_zone = valid.clone();
         empty_zone.zone = String::new();
-        assert_eq!(
-            empty_zone.validate(),
-            Err("zone must not be empty")
-        );
+        assert_eq!(empty_zone.validate(), Err("zone must not be empty"));
     }
 
     #[test]

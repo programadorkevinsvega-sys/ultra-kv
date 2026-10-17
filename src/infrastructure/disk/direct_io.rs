@@ -1,14 +1,20 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::fs::{File, OpenOptions};
 use std::mem::ManuallyDrop;
+#[cfg(not(miri))]
 use std::os::fd::AsRawFd;
+#[cfg(miri)]
+use std::os::unix::fs::FileExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use io_uring::{IoUring, opcode, squeue, types};
+#[cfg(not(miri))]
+use io_uring::{IoUring, types};
+#[cfg(not(miri))]
+use io_uring::{opcode, squeue};
 
 use crate::shared::atomic::AlignedAtomicU64;
 use crate::shared::error::{KvError, KvResult};
@@ -20,23 +26,34 @@ const MAX_DIRECT_IO_QUEUE_DEPTH: u32 = 32_768;
 const MAX_DIRECT_IO_BUFFERS: usize = 4_096;
 const MAX_DIRECT_IO_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DIRECT_IO_EAGAIN_RETRIES: usize = 64;
+#[cfg(not(miri))]
 const MAX_WAIT_INTERRUPT_RETRIES: usize = 64;
+#[cfg(not(miri))]
 const WRITE_USER_DATA: u64 = 1;
+#[cfg(not(miri))]
 const READ_USER_DATA: u64 = 2;
+#[cfg(not(miri))]
 const SYNC_USER_DATA: u64 = 3;
+#[cfg(not(miri))]
 const TRUNCATE_USER_DATA: u64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(not(miri))]
 struct RingCompletion {
     user_data: u64,
     result: i32,
 }
 
 trait DirectIoRing: Send {
+    #[cfg(not(miri))]
     fn push(&mut self, entry: &squeue::Entry) -> Result<(), ()>;
+    #[cfg(not(miri))]
     fn submit(&mut self) -> std::io::Result<usize>;
+    #[cfg(not(miri))]
     fn next_completion(&mut self) -> Option<RingCompletion>;
+    #[cfg(not(miri))]
     fn submit_and_wait(&mut self, want: usize) -> std::io::Result<usize>;
+    #[cfg(not(miri))]
     fn cancel(&mut self, user_data: u64) -> std::io::Result<()>;
 }
 
@@ -44,19 +61,45 @@ trait DirectIoRingFactory: Send + Sync {
     fn create(&self, queue_depth: u32, operation: &'static str) -> KvResult<Box<dyn DirectIoRing>>;
 }
 
+#[cfg(not(miri))]
 struct KernelDirectIoRingFactory;
 
+#[cfg(not(miri))]
 impl DirectIoRingFactory for KernelDirectIoRingFactory {
     fn create(&self, queue_depth: u32, operation: &'static str) -> KvResult<Box<dyn DirectIoRing>> {
         create_kernel_ring(queue_depth, operation)
     }
 }
 
+#[cfg(miri)]
+struct MiriDirectIoRingFactory;
+
+#[cfg(miri)]
+impl DirectIoRingFactory for MiriDirectIoRingFactory {
+    fn create(&self, queue_depth: u32, operation: &'static str) -> KvResult<Box<dyn DirectIoRing>> {
+        if queue_depth == 0 || operation.is_empty() {
+            return Err(KvError::InvalidData(
+                "Miri Direct I/O ring configuration is invalid",
+            ));
+        }
+        Ok(Box::new(MiriDirectIoRing))
+    }
+}
+
+#[cfg(miri)]
+struct MiriDirectIoRing;
+
+#[cfg(miri)]
+impl DirectIoRing for MiriDirectIoRing {}
+
+#[cfg(not(miri))]
 struct KernelDirectIoRing {
     ring: IoUring,
 }
 
+#[cfg(not(miri))]
 impl DirectIoRing for KernelDirectIoRing {
+    #[cfg(not(miri))]
     fn push(&mut self, entry: &squeue::Entry) -> Result<(), ()> {
         let mut submission = self.ring.submission();
         // SAFETY: callers retain ownership of every file and buffer referenced
@@ -64,10 +107,12 @@ impl DirectIoRing for KernelDirectIoRing {
         unsafe { submission.push(entry).map_err(|_| ()) }
     }
 
+    #[cfg(not(miri))]
     fn submit(&mut self) -> std::io::Result<usize> {
         self.ring.submit()
     }
 
+    #[cfg(not(miri))]
     fn next_completion(&mut self) -> Option<RingCompletion> {
         self.ring.completion().next().map(|entry| RingCompletion {
             user_data: entry.user_data(),
@@ -75,10 +120,12 @@ impl DirectIoRing for KernelDirectIoRing {
         })
     }
 
+    #[cfg(not(miri))]
     fn submit_and_wait(&mut self, want: usize) -> std::io::Result<usize> {
         self.ring.submit_and_wait(want)
     }
 
+    #[cfg(not(miri))]
     fn cancel(&mut self, user_data: u64) -> std::io::Result<()> {
         self.ring
             .submitter()
@@ -86,6 +133,7 @@ impl DirectIoRing for KernelDirectIoRing {
     }
 }
 
+#[cfg(not(miri))]
 fn create_kernel_ring(
     queue_depth: u32,
     operation: &'static str,
@@ -93,6 +141,7 @@ fn create_kernel_ring(
     create_kernel_ring_with(queue_depth, operation, IoUring::new, probe_sync_cancel)
 }
 
+#[cfg(not(miri))]
 fn create_kernel_ring_with(
     queue_depth: u32,
     operation: &'static str,
@@ -492,8 +541,11 @@ impl Drop for AlignedBufferLease {
 
 pub struct DirectIoWriter {
     file: File,
+    #[cfg(not(miri))]
     ring: Option<Box<dyn DirectIoRing>>,
+    #[cfg(not(miri))]
     ring_factory: Arc<dyn DirectIoRingFactory>,
+    #[cfg(not(miri))]
     cancel_failure: fn() -> !,
     config: DirectIoConfig,
     pool: Arc<AlignedBufferPool>,
@@ -504,13 +556,28 @@ pub struct DirectIoWriter {
 
 impl DirectIoWriter {
     pub fn open(path: &Path, config: DirectIoConfig, logical_end: u64) -> KvResult<Self> {
-        Self::open_with_resources(
-            path,
-            config,
-            logical_end,
-            Arc::new(KernelDirectIoRingFactory),
-            alloc_zeroed,
-        )
+        #[cfg(not(miri))]
+        {
+            Self::open_with_resources(
+                path,
+                config,
+                logical_end,
+                Arc::new(KernelDirectIoRingFactory),
+                alloc_zeroed,
+                true,
+            )
+        }
+        #[cfg(miri)]
+        {
+            Self::open_with_resources(
+                path,
+                config,
+                logical_end,
+                Arc::new(MiriDirectIoRingFactory),
+                alloc_zeroed,
+                false,
+            )
+        }
     }
 
     pub(crate) fn open_without_metrics(
@@ -518,14 +585,30 @@ impl DirectIoWriter {
         config: DirectIoConfig,
         logical_end: u64,
     ) -> KvResult<Self> {
-        Self::open_with_resources_and_metrics(
-            path,
-            config,
-            logical_end,
-            Arc::new(KernelDirectIoRingFactory),
-            alloc_zeroed,
-            false,
-        )
+        #[cfg(not(miri))]
+        {
+            Self::open_with_resources_and_metrics(
+                path,
+                config,
+                logical_end,
+                Arc::new(KernelDirectIoRingFactory),
+                alloc_zeroed,
+                false,
+                true,
+            )
+        }
+        #[cfg(miri)]
+        {
+            Self::open_with_resources_and_metrics(
+                path,
+                config,
+                logical_end,
+                Arc::new(MiriDirectIoRingFactory),
+                alloc_zeroed,
+                false,
+                false,
+            )
+        }
     }
 
     fn open_with_resources(
@@ -534,6 +617,7 @@ impl DirectIoWriter {
         logical_end: u64,
         ring_factory: Arc<dyn DirectIoRingFactory>,
         allocator: unsafe fn(Layout) -> *mut u8,
+        direct_io: bool,
     ) -> KvResult<Self> {
         Self::open_with_resources_and_metrics(
             path,
@@ -542,6 +626,7 @@ impl DirectIoWriter {
             ring_factory,
             allocator,
             true,
+            direct_io,
         )
     }
 
@@ -552,6 +637,7 @@ impl DirectIoWriter {
         ring_factory: Arc<dyn DirectIoRingFactory>,
         allocator: unsafe fn(Layout) -> *mut u8,
         metrics_enabled: bool,
+        direct_io: bool,
     ) -> KvResult<Self> {
         let config = config.validate(0)?;
         let file = OpenOptions::new()
@@ -559,16 +645,22 @@ impl DirectIoWriter {
             .read(true)
             .write(true)
             .truncate(false)
-            .custom_flags(libc::O_DIRECT | libc::O_CLOEXEC)
+            .custom_flags(libc::O_CLOEXEC | if direct_io { libc::O_DIRECT } else { 0 })
             .open(path)
-            .map_err(|error| direct_io_open_error("open O_DIRECT file", error))?;
-        let ring = ring_factory.create(config.queue_depth, "create io_uring")?;
+            .map_err(|error| direct_io_open_error("open direct-I/O backing file", error))?;
+        #[cfg(not(miri))]
+        let ring = Some(ring_factory.create(config.queue_depth, "create io_uring")?);
+        #[cfg(miri)]
+        std::mem::drop(ring_factory.create(config.queue_depth, "model direct I/O")?);
         let pool =
             AlignedBufferPool::new_with_allocator_and_metrics(config, allocator, metrics_enabled)?;
         let mut writer = Self {
             file,
-            ring: Some(ring),
+            #[cfg(not(miri))]
+            ring,
+            #[cfg(not(miri))]
             ring_factory,
+            #[cfg(not(miri))]
             cancel_failure: std::process::abort,
             config,
             pool,
@@ -581,14 +673,15 @@ impl DirectIoWriter {
     }
 
     pub fn reopen(&mut self, path: &Path, logical_end: u64) -> KvResult<()> {
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .custom_flags(libc::O_DIRECT | libc::O_CLOEXEC)
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true).truncate(false);
+        #[cfg(miri)]
+        options.custom_flags(libc::O_CLOEXEC);
+        #[cfg(not(miri))]
+        options.custom_flags(libc::O_DIRECT | libc::O_CLOEXEC);
+        let file = options
             .open(path)
-            .map_err(|error| direct_io_open_error("reopen O_DIRECT file", error))?;
+            .map_err(|error| direct_io_open_error("reopen direct-I/O file", error))?;
         self.file = file;
         self.logical_end = logical_end;
         self.reload_tail()
@@ -658,17 +751,22 @@ impl DirectIoWriter {
     }
 
     pub fn sync(&mut self) -> KvResult<()> {
-        let entry = opcode::Fsync::new(types::Fd(self.file.as_raw_fd()))
-            .flags(types::FsyncFlags::DATASYNC)
-            .build()
-            .user_data(SYNC_USER_DATA);
-        let result = self.submit_one(entry, "fsync")?;
-        if result != 0 {
-            self.pool.record_metrics(|metrics| metrics.cqe_errors.inc());
-            return Err(KvError::DirectIoUnexpectedCompletion {
-                operation: "fsync",
-                result,
-            });
+        #[cfg(miri)]
+        self.file.sync_data().map_err(KvError::Io)?;
+        #[cfg(not(miri))]
+        {
+            let entry = opcode::Fsync::new(types::Fd(self.file.as_raw_fd()))
+                .flags(types::FsyncFlags::DATASYNC)
+                .build()
+                .user_data(SYNC_USER_DATA);
+            let result = self.submit_one(entry, "fsync")?;
+            if result != 0 {
+                self.pool.record_metrics(|metrics| metrics.cqe_errors.inc());
+                return Err(KvError::DirectIoUnexpectedCompletion {
+                    operation: "fsync",
+                    result,
+                });
+            }
         }
         self.pool.record_metrics(|metrics| metrics.syncs.inc());
         Ok(())
@@ -715,15 +813,21 @@ impl DirectIoWriter {
     }
 
     fn read_tail(&mut self, offset: u64, buffer: &mut [u8], required: usize) -> KvResult<()> {
-        // DirectIoConfig caps buffers at 64 MiB, below u32::MAX.
-        let len = buffer.len() as u32;
-        let entry = opcode::Read::new(types::Fd(self.file.as_raw_fd()), buffer.as_mut_ptr(), len)
-            .offset(offset)
-            .build()
-            .user_data(READ_USER_DATA);
-        let result = self.submit_with_eagain(entry, "read")?;
-        // submit_with_eagain rejects negative completions other than EAGAIN.
-        let completed = result as usize;
+        #[cfg(miri)]
+        let completed = self.file.read_at(buffer, offset).map_err(KvError::Io)?;
+        #[cfg(not(miri))]
+        let completed = {
+            // DirectIoConfig caps buffers at 64 MiB, below u32::MAX.
+            let len = buffer.len() as u32;
+            let entry =
+                opcode::Read::new(types::Fd(self.file.as_raw_fd()), buffer.as_mut_ptr(), len)
+                    .offset(offset)
+                    .build()
+                    .user_data(READ_USER_DATA);
+            let result = self.submit_with_eagain(entry, "read")?;
+            // submit_with_eagain rejects negative completions other than EAGAIN.
+            result as usize
+        };
         if completed < required {
             return Err(KvError::DirectIoShortRead {
                 required,
@@ -753,46 +857,77 @@ impl DirectIoWriter {
     }
 
     fn write_all(&mut self, offset: u64, buffer: &[u8]) -> KvResult<()> {
-        let mut completed = 0usize;
-        while completed < buffer.len() {
-            let remaining = &buffer[completed..];
-            // DirectIoConfig caps buffers at 64 MiB, below u32::MAX.
-            let len = remaining.len() as u32;
-            // write_with validates logical_end before entering this loop.
-            let current_offset = offset + completed as u64;
-            let entry =
-                opcode::Write::new(types::Fd(self.file.as_raw_fd()), remaining.as_ptr(), len)
-                    .offset(current_offset)
-                    .build()
-                    .user_data(WRITE_USER_DATA);
-            let result = self.submit_with_eagain(entry, "write")?;
-            let written = validate_write_progress(result, remaining.len(), self.config.alignment)?;
-            if written < remaining.len() {
-                self.pool
-                    .record_metrics(|metrics| metrics.short_writes.inc());
+        #[cfg(miri)]
+        {
+            let mut completed = 0usize;
+            while completed < buffer.len() {
+                let remaining = &buffer[completed..];
+                let current_offset = offset + completed as u64;
+                let written = self
+                    .file
+                    .write_at(remaining, current_offset)
+                    .map_err(KvError::Io)?;
+                if written == 0 {
+                    return Err(KvError::DirectIoUnexpectedCompletion {
+                        operation: "write",
+                        result: 0,
+                    });
+                }
+                completed += written;
             }
-            completed += written;
             self.pool
-                .record_metrics(|metrics| metrics.submitted_bytes.inc_by(written as u64));
+                .record_metrics(|metrics| metrics.submitted_bytes.inc_by(buffer.len() as u64));
+        }
+        #[cfg(not(miri))]
+        {
+            let mut completed = 0usize;
+            while completed < buffer.len() {
+                let remaining = &buffer[completed..];
+                // DirectIoConfig caps buffers at 64 MiB, below u32::MAX.
+                let len = remaining.len() as u32;
+                // write_with validates logical_end before entering this loop.
+                let current_offset = offset + completed as u64;
+                let entry =
+                    opcode::Write::new(types::Fd(self.file.as_raw_fd()), remaining.as_ptr(), len)
+                        .offset(current_offset)
+                        .build()
+                        .user_data(WRITE_USER_DATA);
+                let result = self.submit_with_eagain(entry, "write")?;
+                let written =
+                    validate_write_progress(result, remaining.len(), self.config.alignment)?;
+                if written < remaining.len() {
+                    self.pool
+                        .record_metrics(|metrics| metrics.short_writes.inc());
+                }
+                completed += written;
+                self.pool
+                    .record_metrics(|metrics| metrics.submitted_bytes.inc_by(written as u64));
+            }
         }
         Ok(())
     }
 
     fn truncate(&mut self, len: u64) -> KvResult<()> {
-        let entry = opcode::Ftruncate::new(types::Fd(self.file.as_raw_fd()), len)
-            .build()
-            .user_data(TRUNCATE_USER_DATA);
-        let result = self.submit_one(entry, "ftruncate")?;
-        if result != 0 {
-            self.pool.record_metrics(|metrics| metrics.cqe_errors.inc());
-            return Err(KvError::DirectIoUnexpectedCompletion {
-                operation: "ftruncate",
-                result,
-            });
+        #[cfg(miri)]
+        self.file.set_len(len).map_err(KvError::Io)?;
+        #[cfg(not(miri))]
+        {
+            let entry = opcode::Ftruncate::new(types::Fd(self.file.as_raw_fd()), len)
+                .build()
+                .user_data(TRUNCATE_USER_DATA);
+            let result = self.submit_one(entry, "ftruncate")?;
+            if result != 0 {
+                self.pool.record_metrics(|metrics| metrics.cqe_errors.inc());
+                return Err(KvError::DirectIoUnexpectedCompletion {
+                    operation: "ftruncate",
+                    result,
+                });
+            }
         }
         Ok(())
     }
 
+    #[cfg(not(miri))]
     fn submit_with_eagain(
         &mut self,
         entry: squeue::Entry,
@@ -812,6 +947,7 @@ impl DirectIoWriter {
         }
     }
 
+    #[cfg(not(miri))]
     fn submit_one(&mut self, entry: squeue::Entry, operation: &'static str) -> KvResult<i32> {
         let user_data = entry.get_user_data();
         let operation_span = tracing::debug_span!("io_uring.operation", operation, user_data);
@@ -897,6 +1033,7 @@ impl DirectIoWriter {
         })
     }
 
+    #[cfg(not(miri))]
     fn wait_for_completion(
         &mut self,
         user_data: u64,
@@ -929,6 +1066,7 @@ impl DirectIoWriter {
         }
     }
 
+    #[cfg(not(miri))]
     fn cancel_in_flight(&mut self, user_data: u64, operation: &'static str) -> KvResult<()> {
         self.pool
             .record_metrics(|metrics| metrics.cancellations.inc());
@@ -973,6 +1111,7 @@ impl DirectIoWriter {
         self.reset_ring(operation)
     }
 
+    #[cfg(not(miri))]
     fn reset_ring(&mut self, operation: &'static str) -> KvResult<()> {
         // Drop the old ring first. This discards any SQE that was never
         // submitted and prevents a later call from publishing stale pointers.
@@ -989,10 +1128,12 @@ impl DirectIoWriter {
     }
 }
 
+#[cfg(not(miri))]
 fn duration_ns(duration: std::time::Duration) -> u64 {
     duration.as_nanos().min(u128::from(u64::MAX)) as u64
 }
 
+#[cfg(not(miri))]
 fn is_transient_wait_error(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
@@ -1000,6 +1141,7 @@ fn is_transient_wait_error(error: &std::io::Error) -> bool {
     )
 }
 
+#[cfg(not(miri))]
 fn probe_sync_cancel(ring: &IoUring) -> KvResult<()> {
     classify_sync_cancel_probe(
         ring.submitter()
@@ -1007,6 +1149,7 @@ fn probe_sync_cancel(ring: &IoUring) -> KvResult<()> {
     )
 }
 
+#[cfg(not(miri))]
 fn classify_sync_cancel_probe(result: std::io::Result<()>) -> KvResult<()> {
     match result {
         Ok(()) => Ok(()),
@@ -1016,11 +1159,13 @@ fn classify_sync_cancel_probe(result: std::io::Result<()>) -> KvResult<()> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(not(miri))]
 enum EagainAction {
     Complete(i32),
     Retry,
 }
 
+#[cfg(not(miri))]
 fn classify_eagain(
     result: i32,
     operation: &'static str,
@@ -1036,6 +1181,7 @@ fn classify_eagain(
     Ok(EagainAction::Retry)
 }
 
+#[cfg(not(miri))]
 fn classify_cqe_result(result: i32, operation: &'static str) -> KvResult<i32> {
     if result < 0 && result != -libc::EAGAIN {
         return Err(KvError::DirectIoCompletion {
@@ -1046,6 +1192,7 @@ fn classify_cqe_result(result: i32, operation: &'static str) -> KvResult<i32> {
     Ok(result)
 }
 
+#[cfg(not(miri))]
 fn validate_write_progress(result: i32, remaining: usize, alignment: usize) -> KvResult<usize> {
     let written = usize::try_from(result)
         .map_err(|_| KvError::InvalidData("direct I/O write completion is negative"))?;
@@ -1089,7 +1236,7 @@ pub fn is_direct_io_unsupported(error: &KvError) -> bool {
     matches!(error, KvError::DirectIoUnsupported { .. })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 mod tests {
     use std::collections::VecDeque;
     use std::fs::OpenOptions;
@@ -2085,6 +2232,7 @@ mod tests {
                 0,
                 failed_factory,
                 std::alloc::alloc_zeroed,
+                true,
             ),
             Err(KvError::Io(_))
         ));
@@ -2095,6 +2243,7 @@ mod tests {
                 0,
                 Arc::new(ScriptedRingFactory::default()),
                 null_allocator,
+                true,
             ),
             Err(KvError::DirectIoBufferAllocation { .. })
         ));
@@ -2115,6 +2264,7 @@ mod tests {
                 1,
                 short_read_factory,
                 std::alloc::alloc_zeroed,
+                true,
             ),
             Err(KvError::DirectIoShortRead { .. })
         ));

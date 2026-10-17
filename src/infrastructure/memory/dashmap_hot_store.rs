@@ -100,7 +100,7 @@ impl DashMapHotStore {
                 Ok(previous_was_expired)
             }
             Entry::Vacant(entry) => {
-                let max_entries = u64::try_from(max_entries).map_or(u64::MAX, |value| value);
+                let max_entries = u64::try_from(max_entries).unwrap_or(u64::MAX);
                 if !self.resident_entries.try_inc_by_up_to(1, max_entries) {
                     return Err(HotAdmissionLimit::Entries);
                 }
@@ -171,7 +171,7 @@ impl DashMapHotStore {
     }
 
     pub(super) fn len(&self) -> usize {
-        usize::try_from(self.resident_entries.get()).map_or(usize::MAX, |value| value)
+        usize::try_from(self.resident_entries.get()).unwrap_or(usize::MAX)
     }
 
     pub(super) fn resident_bytes(&self) -> u64 {

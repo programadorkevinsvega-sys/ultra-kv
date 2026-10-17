@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, create_dir_all, read_dir, remove_file, rename};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+#[cfg(miri)]
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -133,9 +135,85 @@ trait BitcaskFaults: Send + Sync {
     }
 }
 
+trait DirectorySync: Send + Sync {
+    fn sync(&self, directory: &File) -> KvResult<()>;
+}
+
+#[cfg(not(miri))]
+struct SystemDirectorySync;
+
+#[cfg(not(miri))]
+impl DirectorySync for SystemDirectorySync {
+    fn sync(&self, directory: &File) -> KvResult<()> {
+        directory.sync_all().map_err(KvError::Io)
+    }
+}
+
+#[cfg(miri)]
+struct MiriDirectorySync;
+
+#[cfg(miri)]
+impl DirectorySync for MiriDirectorySync {
+    fn sync(&self, directory: &File) -> KvResult<()> {
+        // Miri cannot emulate fsync on directory descriptors. The native
+        // Bitcask test step exercises SystemDirectorySync against the OS.
+        if directory.metadata()?.is_dir() {
+            Ok(())
+        } else {
+            Err(KvError::InvalidData(
+                "Bitcask directory sync target is not a directory",
+            ))
+        }
+    }
+}
+
+fn platform_directory_sync() -> Arc<dyn DirectorySync> {
+    #[cfg(miri)]
+    {
+        Arc::new(MiriDirectorySync)
+    }
+    #[cfg(not(miri))]
+    {
+        Arc::new(SystemDirectorySync)
+    }
+}
+
+fn sync_file_data(file: &File) -> io::Result<()> {
+    #[cfg(miri)]
+    {
+        let target = file.metadata()?;
+        let full_device = std::fs::metadata("/dev/full")?;
+        if (target.dev(), target.ino()) == (full_device.dev(), full_device.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "Miri models /dev/full synchronization failure",
+            ));
+        }
+    }
+    file.sync_data()
+}
+
 struct NoBitcaskFaults;
 
 impl BitcaskFaults for NoBitcaskFaults {}
+
+fn platform_direct_io_open(
+    path: &Path,
+    config: DirectIoConfig,
+    logical_end: u64,
+) -> KvResult<DirectIoWriter> {
+    DirectIoWriter::open(path, config, logical_end)
+}
+
+fn platform_direct_io_open_with_metrics(
+    metrics_enabled: bool,
+) -> fn(&Path, DirectIoConfig, u64) -> KvResult<DirectIoWriter> {
+    if metrics_enabled {
+        DirectIoWriter::open
+    } else {
+        DirectIoWriter::open_without_metrics
+    }
+}
 
 fn run_bitcask_stage<T>(
     faults: &dyn BitcaskFaults,
@@ -278,6 +356,7 @@ pub struct BitcaskDiskRepository {
     base_name: String,
     options: BitcaskOptions,
     faults: Arc<dyn BitcaskFaults>,
+    directory_sync: Arc<dyn DirectorySync>,
     writer: Mutex<WriterState>,
     keydir: DashMap<Bytes, DiskPointer>,
     segment_readers: DashMap<u64, Arc<File>>,
@@ -348,7 +427,7 @@ impl BitcaskDiskRepository {
         options: BitcaskOptions,
         backend: BitcaskWriteBackend,
     ) -> KvResult<Self> {
-        Self::open_with_options_backend_factory(path, options, backend, DirectIoWriter::open)
+        Self::open_with_options_backend_factory(path, options, backend, platform_direct_io_open)
     }
 
     pub(crate) fn open_with_options_backend_and_metrics(
@@ -357,11 +436,7 @@ impl BitcaskDiskRepository {
         backend: BitcaskWriteBackend,
         metrics_enabled: bool,
     ) -> KvResult<Self> {
-        let open_direct = if metrics_enabled {
-            DirectIoWriter::open
-        } else {
-            DirectIoWriter::open_without_metrics
-        };
+        let open_direct = platform_direct_io_open_with_metrics(metrics_enabled);
         Self::open_with_options_backend_factory_and_metrics(
             path,
             options,
@@ -412,6 +487,7 @@ impl BitcaskDiskRepository {
         metrics_enabled: bool,
     ) -> KvResult<Self> {
         let options = options.validate()?;
+        let directory_sync = platform_directory_sync();
         let base_dir = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -425,7 +501,12 @@ impl BitcaskDiskRepository {
             .ok_or(KvError::InvalidConfig("invalid data path filename"))?
             .to_string();
 
-        Self::cleanup_stale_temp_files(&base_dir, &base_name, faults.as_ref())?;
+        Self::cleanup_stale_temp_files(
+            &base_dir,
+            &base_name,
+            faults.as_ref(),
+            directory_sync.as_ref(),
+        )?;
         let mut segment_ids = Self::discover_segment_ids(&base_dir, &base_name, faults.as_ref())?;
         if segment_ids.is_empty() {
             segment_ids.push(1);
@@ -449,6 +530,7 @@ impl BitcaskDiskRepository {
             Self::sync_directory(
                 &base_dir,
                 faults.as_ref(),
+                directory_sync.as_ref(),
                 BitcaskStage::BootstrapDirectorySync,
             )?;
         }
@@ -524,7 +606,7 @@ impl BitcaskDiskRepository {
                 }
             }
         };
-        let reader_direct = direct_io.is_some();
+        let reader_direct = direct_io.is_some() && !cfg!(miri);
         let reader_pool = AlignedBufferPool::new_with_metrics(
             DirectIoConfig {
                 queue_depth: 1,
@@ -557,6 +639,7 @@ impl BitcaskDiskRepository {
             base_name,
             options,
             faults,
+            directory_sync,
             writer: Mutex::new(WriterState {
                 file_id: last_segment_id,
                 file: active_writer,
@@ -620,7 +703,7 @@ impl BitcaskDiskRepository {
 
     fn sync_file_with_telemetry(&self, file: &mut File) -> KvResult<()> {
         let started = self.metrics.is_some().then(Instant::now);
-        let result = file.flush().and_then(|()| file.sync_data());
+        let result = file.flush().and_then(|()| sync_file_data(file));
         let elapsed = started.map(|started| started.elapsed());
         if let (Some(metrics), Some(elapsed)) = (self.metrics.as_deref(), elapsed) {
             metrics.wal_flush_latency_ns.observe(duration_ns(elapsed));
@@ -647,7 +730,7 @@ impl BitcaskDiskRepository {
             None => writer
                 .file
                 .flush()
-                .and_then(|()| writer.file.sync_data())
+                .and_then(|()| sync_file_data(&writer.file))
                 .map_err(KvError::Io),
         };
         let elapsed = started.map(|started| started.elapsed());
@@ -1353,6 +1436,7 @@ impl BitcaskDiskRepository {
         Self::sync_directory(
             &self.base_dir,
             self.faults.as_ref(),
+            self.directory_sync.as_ref(),
             BitcaskStage::CompactDirectoryBeforeActivation,
         )?;
 
@@ -1392,6 +1476,7 @@ impl BitcaskDiskRepository {
         Self::sync_directory(
             &self.base_dir,
             self.faults.as_ref(),
+            self.directory_sync.as_ref(),
             BitcaskStage::CompactDirectoryAfterRemove,
         )?;
 
@@ -1448,6 +1533,7 @@ impl BitcaskDiskRepository {
         Self::sync_directory(
             &self.base_dir,
             self.faults.as_ref(),
+            self.directory_sync.as_ref(),
             BitcaskStage::RotateDirectorySync,
         )?;
         if let Some(direct_io) = writer.direct_io.as_mut() {
@@ -1564,6 +1650,7 @@ impl BitcaskDiskRepository {
         base_dir: &Path,
         base_name: &str,
         faults: &dyn BitcaskFaults,
+        directory_sync: &dyn DirectorySync,
     ) -> KvResult<()> {
         let prefix = format!("{base_name}.segment.");
         let mut removed_any = false;
@@ -1590,15 +1677,15 @@ impl BitcaskDiskRepository {
             }
         }
         if removed_any {
-            Self::sync_directory(base_dir, faults, BitcaskStage::CleanupSync)?;
+            Self::sync_directory(base_dir, faults, directory_sync, BitcaskStage::CleanupSync)?;
         }
         Ok(())
     }
 
-    #[cfg(unix)]
     fn sync_directory(
         path: &Path,
         faults: &dyn BitcaskFaults,
+        directory_sync: &dyn DirectorySync,
         stage: BitcaskStage,
     ) -> KvResult<()> {
         let directory = run_bitcask_stage(faults, BitcaskStage::SyncDirectoryOpen, || {
@@ -1606,18 +1693,9 @@ impl BitcaskDiskRepository {
         })?;
         run_bitcask_stage(faults, stage, || {
             run_bitcask_stage(faults, BitcaskStage::SyncDirectoryFlush, || {
-                directory.sync_all().map_err(KvError::Io)
+                directory_sync.sync(&directory)
             })
         })
-    }
-
-    #[cfg(not(unix))]
-    fn sync_directory(
-        _path: &Path,
-        _faults: &dyn BitcaskFaults,
-        _stage: BitcaskStage,
-    ) -> KvResult<()> {
-        Ok(())
     }
 
     fn segment_path(&self, file_id: u64) -> PathBuf {
@@ -2479,13 +2557,14 @@ mod tests {
         decode_set_record, encode_warm_batch_into, encode_warm_entry_into,
         encode_warm_entry_into_with_faults, is_recoverable_active_tail, mark_size,
         open_compacted_writer, open_compacted_writer_with_faults, parse_segment_id,
-        report_compaction_failure, rollback_append, rollback_append_with_faults,
-        stage_and_sync_append, stage_and_sync_append_with_faults, unix_time_ms,
-        validate_exact_size, validate_record_lengths, warm_command_record_size, write_delete_entry,
+        platform_direct_io_open, platform_directory_sync, report_compaction_failure,
+        rollback_append, rollback_append_with_faults, stage_and_sync_append,
+        stage_and_sync_append_with_faults, unix_time_ms, validate_exact_size,
+        validate_record_lengths, warm_command_record_size, write_delete_entry,
         write_delete_entry_with_faults, write_entry_with_rollback, write_set_entry,
         write_set_entry_with_faults,
     };
-    use crate::infrastructure::disk::{DirectIoConfig, DirectIoFallbackPolicy, DirectIoWriter};
+    use crate::infrastructure::disk::{DirectIoConfig, DirectIoFallbackPolicy};
     use crate::shared::error::{KvError, KvResult};
 
     fn test_options() -> BitcaskOptions {
@@ -2594,7 +2673,7 @@ mod tests {
             path,
             options,
             backend,
-            DirectIoWriter::open,
+            platform_direct_io_open,
             Arc::new(InjectedBitcaskFault(stage)),
             true,
         )
@@ -3230,6 +3309,7 @@ mod tests {
 
         let directory = tempdir()?;
         let sync_repo = BitcaskDiskRepository::open(&directory.path().join("sync-failure.data"))?;
+        sync_repo.writer.lock().expect("writer").direct_io = None;
         let mut full = full_device()?;
         assert!(sync_repo.sync_file_with_telemetry(&mut full).is_err());
         assert_eq!(sync_repo.telemetry().wal_sync_failure_count, 1);
@@ -3243,12 +3323,21 @@ mod tests {
                 },
             )
             .await?;
-        sync_repo.writer.lock().expect("writer").file = full_device()?;
+        {
+            let mut writer = sync_repo.writer.lock().expect("writer");
+            writer.direct_io = None;
+            writer.file = full_device()?;
+            writer.pending_writes_since_sync = 1;
+        }
         assert!(sync_repo.sync().await.is_err());
         assert_eq!(sync_repo.telemetry().wal_sync_failure_count, 2);
 
         let set_repo = BitcaskDiskRepository::open(&directory.path().join("set-failure.data"))?;
-        set_repo.writer.lock().expect("writer").file = full_device()?;
+        {
+            let mut writer = set_repo.writer.lock().expect("writer");
+            writer.direct_io = None;
+            writer.file = full_device()?;
+        }
         assert!(
             set_repo
                 .set(
@@ -3276,7 +3365,11 @@ mod tests {
                 expires_at_ms: None,
             },
         );
-        delete_repo.writer.lock().expect("writer").file = full_device()?;
+        {
+            let mut writer = delete_repo.writer.lock().expect("writer");
+            writer.direct_io = None;
+            writer.file = full_device()?;
+        }
         assert!(delete_repo.delete(b"delete-failure").await.is_err());
         assert!(delete_repo.contains_key(b"delete-failure"));
 
@@ -3291,7 +3384,11 @@ mod tests {
                 },
             )
             .await?;
-        drop_repo.writer.lock().expect("writer").file = full_device()?;
+        {
+            let mut writer = drop_repo.writer.lock().expect("writer");
+            writer.direct_io = None;
+            writer.file = full_device()?;
+        }
         drop(drop_repo);
         Ok(())
     }
@@ -3522,10 +3619,12 @@ mod tests {
             .path()
             .join("data.segment.00000000000000000043.tmp");
         std::fs::write(&stale_temp, b"stale")?;
+        let directory_sync = platform_directory_sync();
         BitcaskDiskRepository::cleanup_stale_temp_files(
             directory.path(),
             "data",
             &NoBitcaskFaults,
+            directory_sync.as_ref(),
         )?;
         assert!(!stale_temp.exists());
         assert!(non_utf8.exists());
