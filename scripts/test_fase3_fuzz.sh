@@ -7,11 +7,11 @@ cd "$ROOT_DIR"
 mode="${1:-build}"
 case "$mode" in
   build)
-    cargo +nightly fuzz build hybrid_cache_ops
+    cargo +nightly fuzz build --target x86_64-unknown-linux-gnu hybrid_cache_ops
     ;;
   run)
     duration="${FUZZ_SECONDS:-60}"
-    cargo +nightly fuzz run hybrid_cache_ops -- "-max_total_time=${duration}"
+    cargo +nightly fuzz run --target x86_64-unknown-linux-gnu hybrid_cache_ops -- "-max_total_time=${duration}"
     ;;
   *)
     echo "usage: $0 [build|run]" >&2
