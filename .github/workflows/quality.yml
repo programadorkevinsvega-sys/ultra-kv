@@ -22,6 +22,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo check --workspace --all-targets
       - run: cargo test --workspace
+        env:
+          RUST_TEST_THREADS: 1
       - run: cargo test --features loom-tests --lib shared::atomic::tests::concurrent_counter_and_max_are_monotonic_for_all_interleavings -- --exact
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo deny check advisories licenses bans sources
