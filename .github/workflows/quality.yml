@@ -22,6 +22,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo check --workspace --all-targets
       - run: cargo test --workspace
+        env:
+          RUST_TEST_THREADS: 1
       - run: cargo test --features loom-tests --lib shared::atomic::tests::concurrent_counter_and_max_are_monotonic_for_all_interleavings -- --exact
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo deny check advisories licenses bans sources
@@ -56,7 +58,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
       - run: scripts/test_fuzz.sh build
       - run: scripts/test_fase2_fuzz.sh build
       - run: scripts/test_fase3_fuzz.sh build
@@ -73,3 +77,5 @@ jobs:
       - run: scripts/test_fase1_mutation.sh
       - run: scripts/test_fase2_mutation.sh
       - run: scripts/test_fase3_mutation.sh
+      - run: scripts/test_fase4b_mutation.sh
+      - run: scripts/test_fase4c_mutation.sh
